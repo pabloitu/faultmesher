@@ -1,0 +1,90 @@
+from dataclasses import dataclass
+from typing import Optional
+
+import numpy as np
+
+
+@dataclass
+class PointCloudFault:
+    """A fault built from a scattered 3D point cloud.
+
+    The convex hull of the points' (x, y) projection defines the planar
+    boundary; the interior is triangulated by gmsh; each mesh vertex's z
+    is interpolated from the input cloud. Coordinates are taken at face
+    value -- no CRS, no projection. Use units of meters consistent with
+    the rest of the FaultSystem.
+
+    Parameters
+    ----------
+    name : str
+        Identifier; used as the per-triangle tag.
+    points : (n, 3) array or path-like
+        Either an in-memory (x, y, z) array or a path to a CSV / xyz
+        text file readable by numpy.loadtxt with the same columns.
+        For .csv files a one-line header is skipped if present.
+    boundary_smooth : float
+        Gaussian sigma in vertex indices for smoothing the hull
+        polygon. 0 disables.
+    boundary_step : float, optional
+        Arc-length step for boundary resampling in mesh units.
+        Defaults to the system cl at meshing time.
+    """
+
+    name: str
+    points: object
+    boundary_smooth: float = 0.0
+    boundary_step: Optional[float] = None
+
+    def __post_init__(self):
+        self.points = _load_points(self.points)
+        if self.points.ndim != 2 or self.points.shape[1] != 3:
+            raise ValueError(
+                f"PointCloudFault {self.name!r}: points must be (n, 3), "
+                f"got {self.points.shape}"
+            )
+        if len(self.points) < 4:
+            raise ValueError(
+                f"PointCloudFault {self.name!r}: need at least 4 points"
+            )
+        if self.boundary_smooth < 0:
+            raise ValueError(
+                f"PointCloudFault {self.name!r}: boundary_smooth must be >= 0"
+            )
+
+
+def _load_points(arg):
+    if isinstance(arg, np.ndarray):
+        return np.ascontiguousarray(arg, dtype=float)
+    if isinstance(arg, (list, tuple)):
+        return np.asarray(arg, dtype=float)
+    if isinstance(arg, str):
+        # auto-detect comma vs whitespace; skip a possible header
+        with open(arg) as fh:
+            first = fh.readline()
+        delim = "," if "," in first else None
+        try:
+            return np.loadtxt(arg, delimiter=delim, skiprows=0, dtype=float)
+        except ValueError:
+            return np.loadtxt(arg, delimiter=delim, skiprows=1, dtype=float)
+    raise TypeError(
+        f"points must be an array, list, or filename, got {type(arg).__name__}"
+    )
+
+
+def hull_boundary(xy):
+    """Convex hull of 2D points, returned as an ordered (m, 2) polygon."""
+    from scipy.spatial import ConvexHull
+    hull = ConvexHull(xy)
+    return xy[hull.vertices]
+
+
+def sample_z(points, sample_xy):
+    """Interpolate z at (x, y) query locations from a scattered cloud."""
+    from scipy.interpolate import griddata
+    z = griddata(points[:, :2], points[:, 2], sample_xy, method="linear")
+    if np.isnan(z).any():
+        z_fallback = griddata(
+            points[:, :2], points[:, 2], sample_xy, method="nearest"
+        )
+        z = np.where(np.isfinite(z), z, z_fallback)
+    return z

@@ -72,9 +72,12 @@ def mesh_surface(sys, algorithm=DEFAULT_ALGORITHM, optimize=True,
 
         point_size = {}
         surf_tags_by_name = []
+        z_lifters = {}
         for fault in sys.faults:
-            tags = _add_fault(gmsh, fault, sys.cl, point_size)
+            tags, lifter = _add_any_fault(gmsh, fault, sys.cl, point_size)
             surf_tags_by_name.append((fault.name, tags))
+            if lifter is not None:
+                z_lifters[fault.name] = lifter
 
         gmsh.model.occ.synchronize()
         for pt, cl in point_size.items():
@@ -93,6 +96,11 @@ def mesh_surface(sys, algorithm=DEFAULT_ALGORITHM, optimize=True,
     finally:
         gmsh.finalize()
 
+    for name, lifter in z_lifters.items():
+        mask = surf.tag_mask(name)
+        node_ids = np.unique(surf.ien[mask].ravel())
+        surf.xyz[node_ids, 2] = lifter(surf.xyz[node_ids])
+
     if intersections == "weld":
         tol = merge_tolerance if merge_tolerance is not None else 0.1 * sys.cl
         surf.merge_meshes(tolerance=tol)
@@ -105,8 +113,27 @@ def mesh_surface(sys, algorithm=DEFAULT_ALGORITHM, optimize=True,
     return surf
 
 
-def _add_fault(gmsh, fault, cl, point_size):
-    """Build one fault as a ruled OCC surface; return its surface tag(s)."""
+def _add_any_fault(gmsh, fault, cl, point_size):
+    """Dispatch to the appropriate per-fault builder.
+
+    Returns a list of OCC surface tags plus an optional ``lifter``
+    callable. The lifter, if not None, is invoked after meshing with
+    the per-fault node coordinates and returns the corrected z values.
+    """
+    from faultmesher.fault import Fault
+    from faultmesher.gridded import GriddedFault
+    from faultmesher.pointcloud import PointCloudFault
+    if isinstance(fault, Fault):
+        return _add_trace_fault(gmsh, fault, cl, point_size), None
+    if isinstance(fault, GriddedFault):
+        return _add_gridded_fault(gmsh, fault, cl, point_size)
+    if isinstance(fault, PointCloudFault):
+        return _add_point_cloud_fault(gmsh, fault, cl, point_size)
+    raise TypeError(f"unknown fault type: {type(fault).__name__}")
+
+
+def _add_trace_fault(gmsh, fault, cl, point_size):
+    """Build a trace-based fault as a ruled OCC surface."""
     occ = gmsh.model.occ
     trace = fault.resampled_trace()
     off = fault.bottom_offset()
@@ -135,6 +162,79 @@ def _add_fault(gmsh, fault, cl, point_size):
     result = occ.addThruSections([top_wire, bot_wire],
                                  makeSolid=False, makeRuled=True)
     return [tag for _, tag in result]
+
+
+def _add_gridded_fault(gmsh, fault, system_cl, point_size):
+    """Build a gridded fault: planar polygon now, lift z after meshing.
+
+    Returns (surface_tags, lifter). The lifter samples the depth field
+    at each meshed-vertex's (x, y) and returns the corrected z values.
+    """
+    from faultmesher.gridded import (
+        read_raster, extract_boundary, resample_polygon, smooth_polygon,
+        clip_polygon_to_bbox, project, unproject, smooth_depth_field,
+        sample_depth,
+    )
+
+    lons, lats, Z = read_raster(fault)
+    poly_ll = extract_boundary(np.isfinite(Z), lons, lats)
+    if fault.bbox is not None:
+        poly_ll = clip_polygon_to_bbox(poly_ll, *fault.bbox)
+    px, py = project(poly_ll[:, 0], poly_ll[:, 1], fault.in_crs, fault.out_crs)
+    poly_m = np.column_stack([px, py])
+    step = fault.boundary_step if fault.boundary_step is not None else system_cl
+    poly_m = resample_polygon(poly_m, step)
+    poly_m = smooth_polygon(poly_m, fault.boundary_smooth)
+
+    occ = gmsh.model.occ
+    pts = [occ.addPoint(float(x), float(y), 0.0) for x, y in poly_m]
+    for p in pts:
+        point_size[p] = system_cl
+    lines = [occ.addLine(pts[k], pts[(k + 1) % len(pts)])
+             for k in range(len(pts))]
+    loop = occ.addCurveLoop(lines)
+    surf = occ.addPlaneSurface([loop])
+
+    Z_smooth = smooth_depth_field(Z, lons, lats, fault.depth_smooth_km)
+
+    def lifter(node_xyz):
+        sample_lons, sample_lats = unproject(
+            node_xyz[:, 0], node_xyz[:, 1], fault.in_crs, fault.out_crs,
+        )
+        return sample_depth(lons, lats, Z_smooth, sample_lons, sample_lats)
+
+    return [surf], lifter
+
+
+def _add_point_cloud_fault(gmsh, fault, system_cl, point_size):
+    """Build a point-cloud fault: hull boundary, lift z after meshing.
+
+    Returns (surface_tags, lifter). The lifter interpolates z at each
+    mesh vertex from the scattered cloud.
+    """
+    from faultmesher.gridded import resample_polygon, smooth_polygon
+    from faultmesher.pointcloud import hull_boundary, sample_z
+
+    poly = hull_boundary(fault.points[:, :2])
+    step = fault.boundary_step if fault.boundary_step is not None else system_cl
+    poly = resample_polygon(poly, step)
+    poly = smooth_polygon(poly, fault.boundary_smooth)
+
+    occ = gmsh.model.occ
+    pts = [occ.addPoint(float(x), float(y), 0.0) for x, y in poly]
+    for p in pts:
+        point_size[p] = system_cl
+    lines = [occ.addLine(pts[k], pts[(k + 1) % len(pts)])
+             for k in range(len(pts))]
+    loop = occ.addCurveLoop(lines)
+    surf = occ.addPlaneSurface([loop])
+
+    cloud = fault.points
+
+    def lifter(node_xyz):
+        return sample_z(cloud, node_xyz[:, :2])
+
+    return [surf], lifter
 
 
 def _extract(gmsh):

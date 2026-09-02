@@ -232,31 +232,72 @@ class FaultSystem:
             raise ValueError(f"{source}: 'faults' must be a non-empty list")
 
         sys_ = cls(cl=float(data["cl"]))
-        required = ("name", "trace", "top_depth", "bottom_depth")
-        allowed = required + ("dip", "curve_type", "spline_resample")
         for i, entry in enumerate(data["faults"]):
             if not isinstance(entry, dict):
-                raise ValueError(
-                    f"{source}: faults[{i}] must be a mapping"
-                )
-            missing = [k for k in required if k not in entry]
-            if missing:
-                raise ValueError(
-                    f"{source}: faults[{i}] missing key(s): {missing}"
-                )
-            unknown = [k for k in entry if k not in allowed]
-            if unknown:
-                raise ValueError(
-                    f"{source}: faults[{i}] has unknown key(s): {unknown}"
-                )
-            sys_.add(Fault(
-                name=entry["name"],
-                trace=np.asarray(entry["trace"], dtype=float),
-                top_depth=float(entry["top_depth"]),
-                bottom_depth=float(entry["bottom_depth"]),
-                dip=float(entry.get("dip", 90.0)),
-                curve_type=entry.get("curve_type", "spline"),
-                spline_resample=(float(entry["spline_resample"])
-                                 if "spline_resample" in entry else None),
-            ))
+                raise ValueError(f"{source}: faults[{i}] must be a mapping")
+            kind = entry.get("kind", "trace")
+            try:
+                if kind == "trace":
+                    fault = _parse_trace_entry(entry)
+                elif kind == "gridded":
+                    fault = _parse_gridded_entry(entry)
+                else:
+                    raise ValueError(
+                        f"unknown kind {kind!r}; "
+                        f"expected 'trace' or 'gridded'"
+                    )
+            except ValueError as e:
+                raise ValueError(f"{source}: faults[{i}]: {e}") from None
+            sys_.add(fault)
         return sys_
+
+
+def _check_keys(entry, required, allowed):
+    missing = [k for k in required if k not in entry]
+    if missing:
+        raise ValueError(f"missing key(s): {missing}")
+    unknown = [k for k in entry if k not in allowed]
+    if unknown:
+        raise ValueError(f"unknown key(s): {unknown}")
+
+
+def _parse_trace_entry(entry):
+    required = ("name", "trace", "top_depth", "bottom_depth")
+    allowed = required + ("kind", "dip", "curve_type", "spline_resample")
+    _check_keys(entry, required, allowed)
+    return Fault(
+        name=entry["name"],
+        trace=np.asarray(entry["trace"], dtype=float),
+        top_depth=float(entry["top_depth"]),
+        bottom_depth=float(entry["bottom_depth"]),
+        dip=float(entry.get("dip", 90.0)),
+        curve_type=entry.get("curve_type", "spline"),
+        spline_resample=(float(entry["spline_resample"])
+                         if "spline_resample" in entry else None),
+    )
+
+
+def _parse_gridded_entry(entry):
+    from faultmesher.gridded import GriddedFault
+    required = ("name", "source", "in_crs", "out_crs")
+    allowed = required + ("kind", "bbox", "max_depth", "depth_units",
+                          "boundary_step", "boundary_smooth",
+                          "depth_smooth_km")
+    _check_keys(entry, required, allowed)
+    bbox = entry.get("bbox")
+    if bbox is not None:
+        bbox = (tuple(bbox[0]), tuple(bbox[1]))
+    return GriddedFault(
+        name=entry["name"],
+        source=entry["source"],
+        in_crs=entry["in_crs"],
+        out_crs=entry["out_crs"],
+        bbox=bbox,
+        max_depth=(float(entry["max_depth"])
+                   if "max_depth" in entry else None),
+        depth_units=entry.get("depth_units", "m"),
+        boundary_step=(float(entry["boundary_step"])
+                       if "boundary_step" in entry else None),
+        boundary_smooth=float(entry.get("boundary_smooth", 0.0)),
+        depth_smooth_km=float(entry.get("depth_smooth_km", 0.0)),
+    )

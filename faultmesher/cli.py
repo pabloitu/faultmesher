@@ -24,9 +24,10 @@ def main(argv=None):
              "from extension if present).",
     )
     run.add_argument("-f", "--format", default="vtu",
-                     choices=("vtu", "msh", "vtk", "stl"),
+                     choices=("vtu", "msh", "vtk", "stl", "npz"),
                      help="output mesh format when not implied by -o "
-                          "(default: vtu)")
+                          "(default: vtu). 'npz' produces a "
+                          "tectosaur-compatible archive.")
     run.add_argument("--algorithm", default="delaunay",
                      choices=sorted(ALGORITHMS),
                      help="gmsh 2D meshing algorithm")

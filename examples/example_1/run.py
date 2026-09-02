@@ -13,7 +13,7 @@ trace = np.array([
     [9000, 1000],
 ])
 
-sys_ = FaultSystem(cl=300)
+sys_ = FaultSystem(cl=100)
 sys_.add(Fault(
     name="fault",
     trace=trace,

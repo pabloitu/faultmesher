@@ -3,7 +3,7 @@ import numpy as np
 from faultmesher import Fault, FaultSystem
 
 
-sys_ = FaultSystem(cl=250)
+sys_ = FaultSystem(cl=150)
 
 sys_.add(Fault(
     name="main",

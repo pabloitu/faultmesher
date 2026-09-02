@@ -1,0 +1,14 @@
+cl: 10000
+
+faults:
+  - name: slab
+    kind: gridded
+    source: depth.tif
+#    in_crs: EPSG:4326
+    out_crs: EPSG:32719
+    bbox: [[-79, -68], [-48, -18]]
+    max_depth: -70000
+    depth_units: km
+    boundary_step: 10000
+    boundary_smooth: 5
+    depth_smooth_km: 5

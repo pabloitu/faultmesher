@@ -238,15 +238,72 @@ class SurfaceMesh:
             grid.point_data[k] = v
         return grid
 
+    def to_tectosaur(self, order=None):
+        """Return mesh data in the layout tectosaur expects.
+
+        Tectosaur's CombinedMesh stores triangles ordered by named piece:
+        rows with the same name occupy a contiguous slice. This method
+        reorders ``ien`` accordingly and returns the four arrays needed
+        to construct a CombinedMesh::
+
+            from tectosaur import CombinedMesh
+            pts, tris, names, bounds = surf.to_tectosaur()
+            m = CombinedMesh(list(names), pts, tris, bounds)
+
+        Parameters
+        ----------
+        order : sequence of str, optional
+            Names in the order they should appear. Defaults to the order
+            of first appearance in ``tags``.
+
+        Returns
+        -------
+        pts : (n_points, 3) float64
+        tris : (n_cells, 3) int64
+        names : (n_pieces,) object array of strings
+        bounds : (n_pieces + 1,) int64
+        """
+        if self.tags is None:
+            raise ValueError("this SurfaceMesh has no tags; can't split into "
+                             "named pieces for tectosaur")
+        if order is None:
+            order = []
+            for t in self.tags:
+                if t not in order:
+                    order.append(t)
+        order = list(order)
+
+        ien_parts, sizes = [], []
+        for name in order:
+            mask = self.tags == name
+            if not mask.any():
+                raise KeyError(f"no triangles tagged {name!r}")
+            ien_parts.append(self.ien[mask])
+            sizes.append(int(mask.sum()))
+
+        tris = np.vstack(ien_parts).astype(np.int64)
+        bounds = np.concatenate([[0], np.cumsum(sizes)]).astype(np.int64)
+        return (
+            np.ascontiguousarray(self.xyz, dtype=np.float64),
+            tris,
+            np.array(order, dtype=object),
+            bounds,
+        )
+
     def write(self, path, cell_data=None, point_data=None):
         """Write the mesh to disk.
 
-        .vtu goes through pyvista (carries tags and extra data); .msh,
-        .vtk and .stl go through meshio (geometry only).
+        Dispatch by extension:
+        - ``.vtu``  -> pyvista (carries tags and any extra data)
+        - ``.msh``, ``.vtk``, ``.stl``  -> meshio (geometry only)
+        - ``.npz``  -> the tectosaur-compatible (pts, tris, names, bounds)
         """
         ext = os.path.splitext(path)[1].lower()
         if ext == ".vtu":
             self.to_pyvista(cell_data, point_data).save(path, binary=True)
+        elif ext == ".npz":
+            pts, tris, names, bounds = self.to_tectosaur()
+            np.savez(path, pts=pts, tris=tris, names=names, bounds=bounds)
         else:
             import meshio
             fmt = {".msh": "gmsh", ".vtk": "vtk", ".stl": "stl"}.get(ext)
@@ -260,7 +317,11 @@ class SurfaceMesh:
     def read(cls, path):
         """Load a triangle mesh from disk.
 
-        .vtu reads via pyvista (preserves tags); others via meshio.
+        Dispatch by extension:
+        - ``.vtu`` -> pyvista (preserves tags)
+        - ``.npz`` -> tectosaur-compatible (pts, tris, names, bounds);
+                     tags are reconstructed from names + bounds
+        - other  -> meshio
         """
         ext = os.path.splitext(path)[1].lower()
         if ext == ".vtu":
@@ -272,6 +333,14 @@ class SurfaceMesh:
             tags = (np.asarray(g.cell_data["tag"], dtype=object)
                     if "tag" in g.cell_data else None)
             return cls(xyz=np.asarray(g.points), ien=cells[:, 1:], tags=tags)
+        if ext == ".npz":
+            data = np.load(path, allow_pickle=True)
+            names = data["names"]
+            bounds = data["bounds"]
+            tags = np.empty(int(bounds[-1]), dtype=object)
+            for i, name in enumerate(names):
+                tags[bounds[i]:bounds[i + 1]] = str(name)
+            return cls(xyz=data["pts"], ien=data["tris"], tags=tags)
         import meshio
         m = meshio.read(path)
         return cls(xyz=m.points, ien=m.cells_dict["triangle"])
