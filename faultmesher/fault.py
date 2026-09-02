@@ -282,7 +282,8 @@ def _parse_gridded_entry(entry):
     required = ("name", "source", "in_crs", "out_crs")
     allowed = required + ("kind", "bbox", "max_depth", "depth_units",
                           "boundary_step", "boundary_smooth",
-                          "depth_smooth_km")
+                          "depth_smooth_km", "extend_to_surface",
+                          "trench_depth_window", "trench_gradient_ratio")
     _check_keys(entry, required, allowed)
     bbox = entry.get("bbox")
     if bbox is not None:
@@ -300,4 +301,7 @@ def _parse_gridded_entry(entry):
                        if "boundary_step" in entry else None),
         boundary_smooth=float(entry.get("boundary_smooth", 0.0)),
         depth_smooth_km=float(entry.get("depth_smooth_km", 0.0)),
+        extend_to_surface=bool(entry.get("extend_to_surface", False)),
+        trench_depth_window=float(entry.get("trench_depth_window", 5000.0)),
+        trench_gradient_ratio=float(entry.get("trench_gradient_ratio", 3.0)),
     )

@@ -45,6 +45,22 @@ class GriddedFault:
     depth_smooth_km : float
         Gaussian sigma in km for smoothing the depth field before
         sampling vertex z values. 0 disables.
+    extend_to_surface : bool
+        Add a near-vertical strip of triangles from the trench edge up
+        to z=0. In a halfspace BEM an internal mesh boundary behaves as
+        locked (slip decays to zero); connecting the shallow edge to the
+        free surface removes that artifact. The strip carries the same
+        tag as the parent fault. Because the strip is near-vertical
+        while the slab near the trench is near-horizontal, downstream
+        code can separate them by triangle dip.
+    trench_depth_window : float
+        Meters. When auto-detecting the trench, only boundary vertices
+        within this depth of the shallowest one are candidates.
+    trench_gradient_ratio : float
+        Growth of the trench region stops where the along-boundary depth
+        gradient exceeds this multiple of the median gradient over the
+        shallow candidates -- i.e. at the corner where the boundary
+        turns down-dip along a data cutoff.
     """
 
     name: str
@@ -57,6 +73,9 @@ class GriddedFault:
     boundary_step: Optional[float] = None
     boundary_smooth: float = 0.0
     depth_smooth_km: float = 0.0
+    extend_to_surface: bool = False
+    trench_depth_window: float = 5000.0
+    trench_gradient_ratio: float = 3.0
 
     def __post_init__(self):
         if self.depth_units not in ("m", "km"):
@@ -70,6 +89,14 @@ class GriddedFault:
         if self.depth_smooth_km < 0:
             raise ValueError(
                 f"GriddedFault {self.name!r}: depth_smooth_km must be >= 0"
+            )
+        if self.trench_depth_window <= 0:
+            raise ValueError(
+                f"GriddedFault {self.name!r}: trench_depth_window must be > 0"
+            )
+        if self.trench_gradient_ratio <= 0:
+            raise ValueError(
+                f"GriddedFault {self.name!r}: trench_gradient_ratio must be > 0"
             )
         if self.bbox is not None:
             ((lo0, lo1), (la0, la1)) = self.bbox
@@ -238,3 +265,54 @@ def sample_depth(lons, lats, Z, sample_lons, sample_lats):
         _, (ii, jj) = distance_transform_edt(~np.isfinite(Z), return_indices=True)
         Z_filled = Z[ii, jj]
     return map_coordinates(Z_filled, [fy, fx], order=1, mode="nearest")
+
+def detect_trench_vertices(poly_z, depth_window, gradient_ratio):
+    """Identify the trench segment of a closed boundary polygon.
+
+    Seeds at the shallowest vertex and grows in both directions around
+    the loop, stopping when the depth drops more than ``depth_window``
+    below the seed, or when the along-boundary depth gradient exceeds
+    ``gradient_ratio`` times the median gradient over the shallow
+    candidates (a corner turning down-dip).
+
+    Parameters
+    ----------
+    poly_z : (N,) array
+        Depth at each polygon vertex in traversal order. Negative
+        underground, so "shallow" means less negative.
+    depth_window : float
+        Meters, positive.
+    gradient_ratio : float
+        Multiple of the reference gradient at which growth stops.
+
+    Returns
+    -------
+    (N,) bool array
+        True at vertices belonging to the trench segment.
+    """
+    z = np.asarray(poly_z, dtype=float)
+    n = len(z)
+    if n < 3:
+        return np.zeros(n, dtype=bool)
+
+    seed = int(np.nanargmax(z))
+    candidates = z >= z[seed] - depth_window
+
+    grad = 0.5 * np.abs(np.roll(z, -1) - np.roll(z, 1))
+    ref = (float(np.median(grad[candidates])) if candidates.sum() >= 3
+           else float(np.median(grad)))
+    if not np.isfinite(ref) or ref == 0:
+        ref = 1.0
+    limit = gradient_ratio * ref
+
+    in_trench = np.zeros(n, dtype=bool)
+    in_trench[seed] = True
+    for step in (1, -1):
+        i = seed
+        while True:
+            j = (i + step) % n
+            if j == seed or not candidates[j] or grad[j] > limit:
+                break
+            in_trench[j] = True
+            i = j
+    return in_trench

@@ -1,14 +1,17 @@
-cl: 10000
+cl: 20000
 
 faults:
   - name: slab
     kind: gridded
     source: depth.tif
-#    in_crs: EPSG:4326
-    out_crs: EPSG:32719
-    bbox: [[-79, -68], [-48, -18]]
-    max_depth: -70000
+    in_crs: EPSG:4326
+    out_crs: EPSG:32718
+    bbox: [[-79, -68], [-48, -37]]
+    max_depth: -50000
     depth_units: km
-    boundary_step: 10000
-    boundary_smooth: 5
-    depth_smooth_km: 5
+    boundary_step: 20000
+    boundary_smooth: 1
+    depth_smooth_km: 3
+    extend_to_surface: true
+    trench_depth_window: 5000
+    trench_gradient_ratio: 3.0
