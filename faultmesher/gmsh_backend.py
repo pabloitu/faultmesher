@@ -289,85 +289,52 @@ def _extend_to_surface(surf, fault):
     """Add a near-vertical strip from a fault's trench edge up to z=0.
 
     Runs after z-lifting, so the mesh is already in its true 3D shape.
-    Boundary edges of the fault are found by topology; the trench
-    subset is selected with the same depth-window plus gradient rule
-    used on the raster boundary polygon. New triangles carry the
-    fault's own tag.
+    Boundary edges are found by topology and classified with
+    ``detect_trench_edges``; each trench edge gets two triangles rising
+    to the free surface. New triangles carry the fault's own tag.
     """
     from collections import Counter
-    from faultmesher.gridded import detect_trench_vertices
+    from faultmesher.gridded import detect_trench_edges
     import faultmesher
 
     mask = surf.tag_mask(fault.name)
-    ien = surf.ien[mask]
-
     counts = Counter()
-    for tri in ien:
+    for tri in surf.ien[mask]:
         for a, b in ((tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])):
             counts[(min(a, b), max(a, b))] += 1
-    boundary = [e for e, c in counts.items() if c == 1]
-    if not boundary:
+    boundary = np.array([e for e, c in counts.items() if c == 1])
+    if len(boundary) == 0:
         faultmesher.log(
             f"extend_to_surface: fault {fault.name!r} has no boundary edges"
         )
         return
 
-    # order the boundary vertices around the loop
-    adj = {}
-    for a, b in boundary:
-        adj.setdefault(a, []).append(b)
-        adj.setdefault(b, []).append(a)
-    start = next(iter(adj))
-    loop = [start]
-    prev = None
-    while True:
-        nxt = [v for v in adj[loop[-1]] if v != prev]
-        if not nxt:
-            break
-        prev = loop[-1]
-        loop.append(nxt[0])
-        if loop[-1] == start:
-            loop.pop()
-            break
-
-    trench = detect_trench_vertices(
-        surf.xyz[loop, 2],
-        depth_window=fault.trench_depth_window,
-        gradient_ratio=fault.trench_gradient_ratio,
+    is_trench = detect_trench_edges(
+        surf.xyz, boundary,
+        strike=fault.trench_strike,
+        strike_tol=fault.trench_strike_tol,
     )
-    n_trench = int(trench.sum())
+    trench = boundary[is_trench]
     faultmesher.log(
-        f"extend_to_surface: fault {fault.name!r}, {n_trench} of "
-        f"{len(loop)} boundary vertices on the trench"
+        f"extend_to_surface: fault {fault.name!r}, {len(trench)} of "
+        f"{len(boundary)} boundary edges on the trench"
     )
-    if n_trench < 2:
+    if len(trench) == 0:
         return
 
-    n_old_pts = len(surf.xyz)
-    n_old_tris = len(surf.ien)
-    new_xyz, new_tris = [], []
-    next_idx = n_old_pts
-    top_of = {}
-
-    for span in _cyclic_spans(trench):
-        if len(span) < 2:
-            continue
-        for k in span:
-            v = loop[k]
+    new_xyz, new_tris, top_of = [], [], {}
+    next_idx = len(surf.xyz)
+    for a, b in trench:
+        for v in (a, b):
             if v not in top_of:
                 p = surf.xyz[v].copy()
                 p[2] = 0.0
                 new_xyz.append(p)
                 top_of[v] = next_idx
                 next_idx += 1
-        for k in range(len(span) - 1):
-            v0, v1 = loop[span[k]], loop[span[k + 1]]
-            t0, t1 = top_of[v0], top_of[v1]
-            new_tris.append([v0, v1, t1])
-            new_tris.append([v0, t1, t0])
-
-    if not new_tris:
-        return
+        ta, tb = top_of[a], top_of[b]
+        new_tris.append([a, b, tb])
+        new_tris.append([a, tb, ta])
 
     surf.xyz = np.vstack([surf.xyz, np.asarray(new_xyz, dtype=float)])
     surf.ien = np.vstack([surf.ien, np.asarray(new_tris, dtype=surf.ien.dtype)])
@@ -378,25 +345,3 @@ def _extend_to_surface(surf, fault):
         f"extend_to_surface: added {len(new_tris)} triangles, "
         f"{len(new_xyz)} vertices to fault {fault.name!r}"
     )
-
-
-def _cyclic_spans(mask):
-    """Contiguous True runs in a cyclic bool array, as index lists."""
-    n = len(mask)
-    if n == 0 or not mask.any():
-        return []
-    if mask.all():
-        return [list(range(n))]
-    shift = int(np.argmax(~mask))
-    rot = np.roll(mask, -shift)
-    spans, i = [], 0
-    while i < n:
-        if not rot[i]:
-            i += 1
-            continue
-        j = i
-        while j < n and rot[j]:
-            j += 1
-        spans.append([(k + shift) % n for k in range(i, j)])
-        i = j
-    return spans

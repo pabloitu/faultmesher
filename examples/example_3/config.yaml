@@ -1,4 +1,4 @@
-cl: 20000
+cl: 15000
 
 faults:
   - name: slab
@@ -13,5 +13,5 @@ faults:
     boundary_smooth: 1
     depth_smooth_km: 3
     extend_to_surface: true
-    trench_depth_window: 5000
-    trench_gradient_ratio: 3.0
+    trench_strike: 10
+    trench_strike_tol: 30

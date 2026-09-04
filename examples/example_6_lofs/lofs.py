@@ -13,8 +13,17 @@ OUT_CRS = "EPSG:32718"
 
 DIP = 89.0
 DEPTH = -15000.0
-CL = 6000.0
+CL = 3000.0
 NAME_FIELD = "id_seg"
+
+# Several traces end on top of a neighbour: five T-junctions where a
+# splay abuts a main strand, plus one pair of near-colinear tips that
+# overshoot. Extruded down-dip these surfaces interpenetrate, putting
+# triangle centroids from different faults arbitrarily close together,
+# which degrades the conditioning of the BEM influence matrix. Pulling
+# the abutting tips back by one element length keeps the surfaces
+# disjoint at a cost of about 0.4% of total trace length.
+TRIM_GAP = CL
 
 
 tfm = Transformer.from_crs(IN_CRS, OUT_CRS, always_xy=True)
@@ -59,6 +68,8 @@ with warnings.catch_warnings():
 
 print(f"loaded {len(sys_.faults)} faults from {SHAPEFILE} "
       f"(skipped {n_skipped})")
+
+sys_.trim_intersections(gap=TRIM_GAP)
 
 surf = sys_.build_surface_mesh(intersections="none")
 surf.write("lofs.vtu")

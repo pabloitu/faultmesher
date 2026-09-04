@@ -53,14 +53,13 @@ class GriddedFault:
         tag as the parent fault. Because the strip is near-vertical
         while the slab near the trench is near-horizontal, downstream
         code can separate them by triangle dip.
-    trench_depth_window : float
-        Meters. When auto-detecting the trench, only boundary vertices
-        within this depth of the shallowest one are candidates.
-    trench_gradient_ratio : float
-        Growth of the trench region stops where the along-boundary depth
-        gradient exceeds this multiple of the median gradient over the
-        shallow candidates -- i.e. at the corner where the boundary
-        turns down-dip along a data cutoff.
+    trench_strike : float
+        Azimuth of the trench in degrees clockwise from north. Boundary
+        edges striking within ``trench_strike_tol`` of this are trench
+        candidates; the lateral data cutoffs, which run across strike,
+        are excluded. Chile is about 10.
+    trench_strike_tol : float
+        Angular tolerance in degrees, in (0, 90).
     """
 
     name: str
@@ -74,8 +73,8 @@ class GriddedFault:
     boundary_smooth: float = 0.0
     depth_smooth_km: float = 0.0
     extend_to_surface: bool = False
-    trench_depth_window: float = 5000.0
-    trench_gradient_ratio: float = 3.0
+    trench_strike: float = 10.0
+    trench_strike_tol: float = 30.0
 
     def __post_init__(self):
         if self.depth_units not in ("m", "km"):
@@ -90,13 +89,10 @@ class GriddedFault:
             raise ValueError(
                 f"GriddedFault {self.name!r}: depth_smooth_km must be >= 0"
             )
-        if self.trench_depth_window <= 0:
+        if not 0 < self.trench_strike_tol < 90:
             raise ValueError(
-                f"GriddedFault {self.name!r}: trench_depth_window must be > 0"
-            )
-        if self.trench_gradient_ratio <= 0:
-            raise ValueError(
-                f"GriddedFault {self.name!r}: trench_gradient_ratio must be > 0"
+                f"GriddedFault {self.name!r}: trench_strike_tol must be "
+                f"in (0, 90), got {self.trench_strike_tol}"
             )
         if self.bbox is not None:
             ((lo0, lo1), (la0, la1)) = self.bbox
@@ -266,53 +262,51 @@ def sample_depth(lons, lats, Z, sample_lons, sample_lats):
         Z_filled = Z[ii, jj]
     return map_coordinates(Z_filled, [fy, fx], order=1, mode="nearest")
 
-def detect_trench_vertices(poly_z, depth_window, gradient_ratio):
-    """Identify the trench segment of a closed boundary polygon.
+def detect_trench_edges(xyz, edges, strike, strike_tol):
+    """Classify boundary edges as trench or down-dip limit.
 
-    Seeds at the shallowest vertex and grows in both directions around
-    the loop, stopping when the depth drops more than ``depth_window``
-    below the seed, or when the along-boundary depth gradient exceeds
-    ``gradient_ratio`` times the median gradient over the shallow
-    candidates (a corner turning down-dip).
+    Both the trench and the down-dip limit of a subduction interface run
+    roughly along strike, so orientation alone cannot separate them, but
+    they sit at very different depths. The lateral edges, where the
+    raster simply runs out of data, run across strike and are dropped by
+    the orientation filter.
+
+    Each edge is judged on its own, with no requirement that the trench
+    form one unbroken run. A trench that deepens and shoals along strike
+    is therefore picked up in full, where a contiguous walk would stop at
+    the first local dip.
 
     Parameters
     ----------
-    poly_z : (N,) array
-        Depth at each polygon vertex in traversal order. Negative
-        underground, so "shallow" means less negative.
-    depth_window : float
-        Meters, positive.
-    gradient_ratio : float
-        Multiple of the reference gradient at which growth stops.
+    xyz : (n_points, 3) array
+        Mesh vertices, z negative underground.
+    edges : (n_edges, 2) int array
+        Boundary edges as vertex index pairs.
+    strike : float
+        Trench azimuth in degrees clockwise from north.
+    strike_tol : float
+        Angular tolerance in degrees.
 
     Returns
     -------
-    (N,) bool array
-        True at vertices belonging to the trench segment.
+    (n_edges,) bool array
+        True on edges belonging to the trench.
     """
-    z = np.asarray(poly_z, dtype=float)
-    n = len(z)
-    if n < 3:
-        return np.zeros(n, dtype=bool)
+    edges = np.asarray(edges)
+    p0, p1 = xyz[edges[:, 0]], xyz[edges[:, 1]]
+    d = p1 - p0
 
-    seed = int(np.nanargmax(z))
-    candidates = z >= z[seed] - depth_window
+    az = np.degrees(np.arctan2(d[:, 0], d[:, 1])) % 180.0
+    off = np.abs((az - strike + 90.0) % 180.0 - 90.0)
+    along = off <= strike_tol
+    if along.sum() < 2:
+        return np.zeros(len(edges), dtype=bool)
 
-    grad = 0.5 * np.abs(np.roll(z, -1) - np.roll(z, 1))
-    ref = (float(np.median(grad[candidates])) if candidates.sum() >= 3
-           else float(np.median(grad)))
-    if not np.isfinite(ref) or ref == 0:
-        ref = 1.0
-    limit = gradient_ratio * ref
-
-    in_trench = np.zeros(n, dtype=bool)
-    in_trench[seed] = True
-    for step in (1, -1):
-        i = seed
-        while True:
-            j = (i + step) % n
-            if j == seed or not candidates[j] or grad[j] > limit:
-                break
-            in_trench[j] = True
-            i = j
-    return in_trench
+    # split the along-strike edges at the widest gap in their depth
+    # distribution: the shallow cluster is the trench, the deep one the
+    # down-dip limit
+    zmid = 0.5 * (p0[:, 2] + p1[:, 2])
+    zs = np.sort(zmid[along])
+    k = int(np.argmax(np.diff(zs)))
+    cut = 0.5 * (zs[k] + zs[k + 1])
+    return along & (zmid > cut)

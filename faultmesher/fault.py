@@ -176,6 +176,85 @@ class FaultSystem:
         from faultmesher.gmsh_backend import mesh_surface
         return mesh_surface(self, **kwargs)
 
+    def trim_intersections(self, gap=1500.0, endpoint_frac=0.15):
+        """Pull abutting trace tips back so fault surfaces stay disjoint.
+
+        Where a fault trace ends on another trace (a T-junction, or a
+        tip overshooting past a neighbour), the two extruded surfaces
+        interpenetrate: they occupy the same rock, and triangle
+        centroids from each can end up arbitrarily close, which shows
+        up as a poorly conditioned influence matrix. This trims the
+        abutting tip back by ``gap`` so the surfaces are separated.
+
+        Only intersections that fall near a tip of one of the two
+        traces are trimmed. A true X crossing, where both traces are
+        cut mid-segment, is a modelling question rather than a
+        geometric defect, so it is reported and left alone.
+
+        Modifies the traces in place. Call before ``build_surface_mesh``.
+
+        Parameters
+        ----------
+        gap : float
+            Distance in trace units to pull the tip back from the
+            intersection. Around one target edge length is reasonable.
+        endpoint_frac : float
+            An intersection counts as "near a tip" when it lies within
+            this fraction of the trace length from either end.
+
+        Returns
+        -------
+        dict
+            ``n_trimmed`` and ``skipped``, a list of
+            ``(name_a, name_b, reason)`` for intersections left alone.
+        """
+        from itertools import combinations
+        from shapely.geometry import LineString
+        from shapely.ops import substring
+        import faultmesher
+
+        by_name = {f.name: f for f in self.faults}
+        lines = {f.name: LineString(f.trace) for f in self.faults}
+
+        n_trimmed = 0
+        skipped = []
+        for a, b in combinations(lines, 2):
+            la, lb = lines[a], lines[b]
+            if not la.intersects(lb):
+                continue
+            ip = la.intersection(lb)
+            if ip.geom_type != "Point":
+                skipped.append((a, b, ip.geom_type))
+                continue
+
+            fa = la.project(ip) / la.length
+            fb = lb.project(ip) / lb.length
+            da, db = min(fa, 1 - fa), min(fb, 1 - fb)
+            if min(da, db) > endpoint_frac:
+                skipped.append((a, b, "mid-segment crossing"))
+                continue
+
+            victim, frac, line = (a, fa, la) if da <= db else (b, fb, lb)
+            s = line.project(ip)
+            trimmed = (substring(line, s + gap, line.length) if frac < 0.5
+                       else substring(line, 0.0, max(s - gap, 0.0)))
+            if trimmed.length < gap:
+                skipped.append((victim, "-", "would be shorter than gap"))
+                continue
+            lines[victim] = trimmed
+            n_trimmed += 1
+
+        for name, line in lines.items():
+            by_name[name].trace = np.asarray(line.coords, dtype=float)
+
+        faultmesher.log(
+            f"trim_intersections: trimmed {n_trimmed} trace(s), "
+            f"{len(skipped)} left alone"
+        )
+        for entry in skipped:
+            faultmesher.log(f"  left alone: {entry[0]} / {entry[1]} ({entry[2]})")
+        return {"n_trimmed": n_trimmed, "skipped": skipped}
+
     @classmethod
     def from_yaml(cls, path):
         """Load a FaultSystem from a YAML file.
@@ -195,14 +274,27 @@ class FaultSystem:
         ``cl`` and ``faults`` are required; each fault must give at least
         ``name``, ``trace``, ``top_depth`` and ``bottom_depth``. Other
         fields fall back to their Fault dataclass defaults.
+
+        An optional top-level ``trim_intersections`` key runs
+        ``FaultSystem.trim_intersections`` once every fault is loaded::
+
+            trim_intersections: true          # gap defaults to cl
+
+            trim_intersections:               # or set it explicitly
+              gap: 2500
+              endpoint_frac: 0.15
         """
         import yaml
         with open(path) as f:
             data = yaml.safe_load(f)
         return cls._from_dict(data, source=str(path))
 
-    def to_yaml(self, path):
-        """Write the system to a YAML file readable by from_yaml."""
+    def to_yaml(self, path, trim_intersections=None):
+        """Write the system to a YAML file readable by from_yaml.
+
+        ``trim_intersections`` is written through verbatim; the
+        traces themselves are not re-derived from it.
+        """
         import yaml
         data = {
             "cl": float(self.cl),
@@ -217,6 +309,10 @@ class FaultSystem:
                    if f.spline_resample is not None else {}),
             } for f in self.faults],
         }
+        if trim_intersections:
+            data["trim_intersections"] = (
+                True if trim_intersections is True else dict(trim_intersections)
+            )
         with open(path, "w") as fh:
             yaml.safe_dump(data, fh, sort_keys=False)
 
@@ -230,6 +326,11 @@ class FaultSystem:
             raise ValueError(f"{source}: missing required key 'faults'")
         if not isinstance(data["faults"], list) or not data["faults"]:
             raise ValueError(f"{source}: 'faults' must be a non-empty list")
+
+        known = {"cl", "faults", "trim_intersections"}
+        unknown = [k for k in data if k not in known]
+        if unknown:
+            raise ValueError(f"{source}: unknown top-level key(s): {unknown}")
 
         sys_ = cls(cl=float(data["cl"]))
         for i, entry in enumerate(data["faults"]):
@@ -249,6 +350,19 @@ class FaultSystem:
             except ValueError as e:
                 raise ValueError(f"{source}: faults[{i}]: {e}") from None
             sys_.add(fault)
+
+        trim = data.get("trim_intersections")
+        if trim:
+            kw = {} if trim is True else dict(trim)
+            bad = [k for k in kw if k not in ("gap", "endpoint_frac")]
+            if bad:
+                raise ValueError(
+                    f"{source}: trim_intersections: unknown key(s): {bad}"
+                )
+            if "gap" not in kw:
+                kw["gap"] = sys_.cl
+            sys_.trim_intersections(**kw)
+
         return sys_
 
 
@@ -283,7 +397,7 @@ def _parse_gridded_entry(entry):
     allowed = required + ("kind", "bbox", "max_depth", "depth_units",
                           "boundary_step", "boundary_smooth",
                           "depth_smooth_km", "extend_to_surface",
-                          "trench_depth_window", "trench_gradient_ratio")
+                          "trench_strike", "trench_strike_tol")
     _check_keys(entry, required, allowed)
     bbox = entry.get("bbox")
     if bbox is not None:
@@ -302,6 +416,6 @@ def _parse_gridded_entry(entry):
         boundary_smooth=float(entry.get("boundary_smooth", 0.0)),
         depth_smooth_km=float(entry.get("depth_smooth_km", 0.0)),
         extend_to_surface=bool(entry.get("extend_to_surface", False)),
-        trench_depth_window=float(entry.get("trench_depth_window", 5000.0)),
-        trench_gradient_ratio=float(entry.get("trench_gradient_ratio", 3.0)),
+        trench_strike=float(entry.get("trench_strike", 10.0)),
+        trench_strike_tol=float(entry.get("trench_strike_tol", 30.0)),
     )
