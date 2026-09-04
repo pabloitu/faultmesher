@@ -13,7 +13,7 @@ OUT_CRS = "EPSG:32718"
 
 DIP = 89.0
 DEPTH = -15000.0
-CL = 3000.0
+CL = 4000.0
 NAME_FIELD = "id_seg"
 
 # Several traces end on top of a neighbour: five T-junctions where a
