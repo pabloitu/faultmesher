@@ -99,7 +99,11 @@ def mesh_surface(sys, algorithm=DEFAULT_ALGORITHM, optimize=True,
     for name, lifter in z_lifters.items():
         mask = surf.tag_mask(name)
         node_ids = np.unique(surf.ien[mask].ravel())
-        surf.xyz[node_ids, 2] = lifter(surf.xyz[node_ids])
+        v = lifter(surf.xyz[node_ids])
+        if v.ndim == 2:
+            surf.xyz[node_ids] = v
+        else:
+            surf.xyz[node_ids, 2] = v
 
     for fault in sys.faults:
         if getattr(fault, "extend_to_surface", False):
@@ -211,15 +215,18 @@ def _add_gridded_fault(gmsh, fault, system_cl, point_size):
 
 
 def _add_point_cloud_fault(gmsh, fault, system_cl, point_size):
-    """Build a point-cloud fault: hull boundary, lift z after meshing.
+    """Build a point-cloud fault: hull boundary, lift after meshing.
 
     Returns (surface_tags, lifter). The lifter interpolates z at each
-    mesh vertex from the scattered cloud.
+    mesh vertex from the scattered cloud, or in a plane frame the
+    off-plane offset, and then returns full xyz.
     """
     from faultmesher.gridded import resample_polygon, smooth_polygon
     from faultmesher.pointcloud import hull_boundary, sample_z
 
-    poly = hull_boundary(fault.points[:, :2]) if fault.boundary is None else fault.boundary
+    plane = not isinstance(fault.frame, str)
+    cloud = (fault.points - fault.frame[0]) @ fault.frame[1].T if plane else fault.points
+    poly = hull_boundary(cloud[:, :2]) if fault.boundary is None else fault.boundary
     step = fault.boundary_step if fault.boundary_step is not None else system_cl
     poly = resample_polygon(poly, step)
     poly = smooth_polygon(poly, fault.boundary_smooth)
@@ -233,10 +240,11 @@ def _add_point_cloud_fault(gmsh, fault, system_cl, point_size):
     loop = occ.addCurveLoop(lines)
     surf = occ.addPlaneSurface([loop])
 
-    cloud = fault.points
-
     def lifter(node_xyz):
-        return sample_z(cloud, node_xyz[:, :2])
+        w = sample_z(cloud, node_xyz[:, :2])
+        if not plane:
+            return w
+        return fault.frame[0] + np.c_[node_xyz[:, :2], w] @ fault.frame[1]
 
     return [surf], lifter
 

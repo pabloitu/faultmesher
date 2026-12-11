@@ -60,6 +60,25 @@ mesh = sys_.build_surface_mesh()
 
 Any rasterio-supported format works. The raster's valid pixels become a polygon, that polygon is meshed, and each vertex z is sampled from the depth field.
 
+## Faults from seismicity
+
+`faultmesher.seis` ports the SURF workflow (Alongi et al., 2025, SRL, https://doi.org/10.1785/0220250126; code at https://code.usgs.gov/esc/surf): HDBSCAN clustering of hypocentres, merging of neighbouring coplanar clusters, and an SVR surface fitted in each cluster's best-fit plane. Needs `pip install -e ".[seis]"` (scikit-learn).
+
+```python
+from faultmesher import FaultSystem, seis
+
+xyz, crs = seis.project(cat.lon, cat.lat, cat.depth)     # UTM metres, z up
+labels, fits = seis.run(xyz, min_size=50)
+
+sys_ = FaultSystem(cl=500)
+for i, f in fits.items():
+    print(i, f.strike, f.dip)
+    sys_.add(f.fault(f"f{i}"))
+mesh = sys_.build_surface_mesh(intersections="none")
+```
+
+`fit.fault()` meshes in the fault's own plane, so steep and vertical faults get even triangles. Any point cloud can do the same with `PointCloudFault(..., frame="plane")`.
+
 ## YAML and CLI
 
 For runs that you want to repeat or share, write the scene as YAML:

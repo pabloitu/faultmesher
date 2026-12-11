@@ -23,6 +23,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest"]
+seis = ["scikit-learn>=1.3"]
 
 [project.scripts]
 faultmesher = "faultmesher.cli:main"

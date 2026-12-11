@@ -31,6 +31,13 @@ class PointCloudFault:
     boundary : (m, 2) array, optional
         Outline in place of the convex hull, for clouds whose outline is
         not convex (a slab between a curved trench and a depth contour).
+        In the meshing frame's in-plane coordinates.
+    frame : {"xy", "plane"} or (c, R)
+        Where the outline is meshed. "xy" meshes in map view and lifts z,
+        fine for gentle dips. "plane" meshes in the cloud's best-fit plane
+        and lifts along its normal, for steep and vertical faults. A
+        centroid and rotation (rows: strike, down-dip, normal), as from
+        ``seis.frame``, fixes the plane.
     """
 
     name: str
@@ -38,6 +45,7 @@ class PointCloudFault:
     boundary_smooth: float = 0.0
     boundary_step: Optional[float] = None
     boundary: Optional[object] = None
+    frame: object = "xy"
 
     def __post_init__(self):
         self.points = _load_points(self.points)
@@ -60,6 +68,17 @@ class PointCloudFault:
                 raise ValueError(
                     f"PointCloudFault {self.name!r}: boundary needs at least 3 vertices"
                 )
+        if isinstance(self.frame, str):
+            if self.frame not in ("xy", "plane"):
+                raise ValueError(
+                    f"PointCloudFault {self.name!r}: frame must be 'xy', 'plane' or (c, R)"
+                )
+            if self.frame == "plane":
+                from faultmesher.seis import frame
+                self.frame = frame(self.points)
+        else:
+            c, R = self.frame
+            self.frame = (np.asarray(c, dtype=float), np.asarray(R, dtype=float))
 
 
 def _load_points(arg):

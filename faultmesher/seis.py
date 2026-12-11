@@ -1,0 +1,278 @@
+"""Fault surfaces from hypocentres: clustering, coplanar merging and SVR fitting.
+
+Ported from SURF (Alongi et al., 2025, SRL, https://doi.org/10.1785/0220250126;
+https://code.usgs.gov/esc/surf, public domain). The RANSAC plane fit follows
+pyRANSAC-3D (https://github.com/leomariga/pyRANSAC-3D, Apache-2.0).
+
+Coordinates are projected metres with z positive up (depths negative).
+Needs scikit-learn: ``pip install "faultmesher[seis]"``.
+"""
+from dataclasses import dataclass, field
+
+import numpy as np
+
+
+def _sk():
+    try:
+        import sklearn
+    except ImportError as e:
+        raise ImportError('scikit-learn is needed: pip install "faultmesher[seis]"') from e
+    return sklearn
+
+
+def project(lon, lat, depth_km, crs=None):
+    """Lon/lat/depth to projected (n, 3) metres, z up.
+
+    Parameters
+    ----------
+    lon, lat, depth_km : array-like
+    crs : str, optional
+        Target CRS. Defaults to the UTM zone of the catalogue centre.
+
+    Returns
+    -------
+    xyz : (n, 3) ndarray
+    crs : str
+    """
+    from pyproj import CRS, Transformer
+    from pyproj.aoi import AreaOfInterest
+    from pyproj.database import query_utm_crs_info
+    lon, lat = np.asarray(lon, float), np.asarray(lat, float)
+    if crs is None:
+        lo, la = float(np.mean(lon)), float(np.mean(lat))
+        info = query_utm_crs_info(datum_name="WGS 84", area_of_interest=AreaOfInterest(lo, la, lo, la))
+        crs = f"EPSG:{info[0].code}"
+    x, y = Transformer.from_crs("EPSG:4326", CRS(crs), always_xy=True).transform(lon, lat)
+    return np.c_[x, y, -1e3 * np.asarray(depth_km, float)], crs
+
+
+def strike_dip(n):
+    """Strike and dip (degrees, right-hand rule) of a plane normal."""
+    n = np.asarray(n, float) / np.linalg.norm(n)
+    if n[2] > 0:
+        n = -n
+    return (np.degrees(np.arctan2(n[0], n[1])) + 90) % 360, np.degrees(np.arccos(np.clip(-n[2], -1, 1)))
+
+
+def frame(xyz):
+    """Fault-plane frame of a point cloud.
+
+    Parameters
+    ----------
+    xyz : (n, 3) array
+
+    Returns
+    -------
+    c : (3,) ndarray
+        Centroid.
+    R : (3, 3) ndarray
+        Rows are the strike, down-dip and (downward) normal unit vectors, so
+        ``(xyz - c) @ R.T`` gives along-strike, down-dip and off-plane
+        coordinates.
+    """
+    xyz = np.asarray(xyz, float)
+    c = xyz.mean(axis=0)
+    n = np.linalg.svd(np.cov((xyz - c).T))[2][-1]
+    st, dp = np.radians(strike_dip(n))
+    s = np.array([np.sin(st), np.cos(st), 0.0])
+    d = np.cos(dp) * np.array([np.cos(st), -np.sin(st), 0.0]) + np.array([0, 0, -np.sin(dp)])
+    return c, np.vstack([s, d, np.cross(s, d)])
+
+
+def ransac(xyz, tol=500.0, n_iter=500, seed=None, chunk=100):
+    """Plane with the most points within ``tol`` of it, from random triplets.
+
+    Returns
+    -------
+    normal : (3,) ndarray
+    d : float
+        Offset in ``normal . x + d = 0``.
+    inliers : ndarray of int
+    """
+    xyz = np.asarray(xyz, float)
+    rng = np.random.default_rng(seed)
+    idx = np.array([rng.choice(len(xyz), 3, replace=False) for _ in range(n_iter)])
+    tri = xyz[idx]
+    nrm = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+    ln = np.linalg.norm(nrm, axis=1)
+    ok = ln > 1e-8
+    nrm, tri = nrm[ok] / ln[ok, None], tri[ok]
+    off = -np.einsum("ij,ij->i", nrm, tri[:, 0])
+    cnt = np.concatenate([(np.abs(nrm[i:i + chunk] @ xyz.T + off[i:i + chunk, None]) <= tol).sum(axis=1)
+                          for i in range(0, len(nrm), chunk)])
+    b = int(np.argmax(cnt))
+    return nrm[b], float(off[b]), np.flatnonzero(np.abs(xyz @ nrm[b] + off[b]) <= tol)
+
+
+def cluster(xyz, min_size=50, **kw):
+    """HDBSCAN labels of hypocentres; -1 is noise. ``kw`` goes to sklearn's HDBSCAN."""
+    _sk()
+    from sklearn.cluster import HDBSCAN
+    kw.setdefault("n_jobs", -1)
+    return HDBSCAN(min_cluster_size=min_size, **kw).fit(np.asarray(xyz, float)).labels_
+
+
+def merge(xyz, labels, tol=500.0, n_iter=500, k=11, angle=40.0, keep_single=False, seed=None):
+    """Merge neighbouring clusters that are close to coplanar.
+
+    Each cluster gets a RANSAC plane and its centroid. A cluster links to
+    each of its ``k`` nearest clusters whose score ``(1 - |e . n|) |n' . n|``
+    exceeds ``cos(angle)``, where ``e`` is the unit vector between
+    centroids and ``n``, ``n'`` the normals. Linked clusters are merged by
+    connected components.
+
+    Parameters
+    ----------
+    xyz : (n, 3) array
+    labels : (n,) int array
+        From ``cluster``; -1 is noise.
+    tol : float
+        RANSAC inlier distance in metres.
+    n_iter : int
+        RANSAC trials per cluster.
+    k : int
+        Neighbours searched per cluster, itself included.
+    angle : float
+        Coplanarity threshold in degrees.
+    keep_single : bool
+        Keep clusters that link to none. SURF drops them (they are not fitted).
+    seed : int, optional
+
+    Returns
+    -------
+    (n,) int ndarray
+        New labels, 0..m-1, -1 for noise and dropped clusters.
+    """
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    from scipy.spatial import KDTree
+    xyz, labels = np.asarray(xyz, float), np.asarray(labels)
+    ids = np.unique(labels[labels >= 0])
+    m = len(ids)
+    if m == 0:
+        return np.full(len(labels), -1)
+    rng = np.random.default_rng(seed)
+    nrm = np.array([ransac(xyz[labels == i], tol, n_iter, seed=rng)[0] for i in ids])
+    org = np.array([xyz[labels == i].mean(axis=0) for i in ids])
+    kk = min(k, m)
+    nb = KDTree(org).query(org, k=kk)[1].reshape(m, kk)
+    thr = np.cos(np.radians(angle))
+    a, b = [], []
+    for i in range(m):
+        e = org[i] - org[nb[i]]
+        e /= np.linalg.norm(e, axis=1)[:, None] + 1e-3
+        sc = (1 - np.abs(e @ nrm[i])) * np.abs(nrm[nb[i]] @ nrm[i])
+        if kk > 1 and sc[1:].max() > thr:
+            j = nb[i][sc > thr]
+            a += [i] * len(j)
+            b += list(j)
+    linked = np.zeros(m, bool)
+    linked[a] = linked[b] = True
+    g = coo_matrix((np.ones(len(a) + m), (np.r_[a, np.arange(m)], np.r_[b, np.arange(m)])), shape=(m, m))
+    comp = connected_components(g, directed=False)[1]
+    if not keep_single:
+        comp = np.where(linked, comp, -1)
+    keep = np.unique(comp[comp >= 0])
+    comp = np.where(comp >= 0, np.searchsorted(keep, comp), -1)
+    out = np.full(len(labels), -1)
+    for i, c in zip(ids, comp):
+        out[labels == i] = c
+    return out
+
+
+@dataclass
+class Fit:
+    """An SVR surface in a fault-plane frame (see ``fit``)."""
+
+    c: np.ndarray
+    R: np.ndarray
+    svr: object
+    box: tuple
+    zlim: tuple
+    params: dict
+    misfit: np.ndarray = field(repr=False)
+
+    @property
+    def strike(self):
+        return strike_dip(self.R[2])[0]
+
+    @property
+    def dip(self):
+        return strike_dip(self.R[2])[1]
+
+    def surface(self, uv):
+        """Points of the surface at in-plane (along-strike, down-dip) coordinates."""
+        uv = np.asarray(uv, float)
+        return self.c + np.c_[uv, self.svr.predict(uv)] @ self.R
+
+    def grid(self, spacing=500.0):
+        """Gridded surface points, clipped to ``zlim`` (as SURF writes them)."""
+        u0, u1, v0, v1 = self.box
+        u, v = np.meshgrid(np.arange(u0, u1, spacing), np.arange(v0, v1, spacing))
+        p = self.surface(np.c_[u.ravel(), v.ravel()])
+        return p[(p[:, 2] > self.zlim[0]) & (p[:, 2] < self.zlim[1])]
+
+    def fault(self, name, spacing=500.0, **kw):
+        """A ``PointCloudFault`` from the grid, meshed in this fit's plane."""
+        from faultmesher.pointcloud import PointCloudFault
+        return PointCloudFault(name=name, points=self.grid(spacing), frame=(self.c, self.R), **kw)
+
+
+def fit(xyz, n_iter=5, xtrap=0.1, zmin=-15000.0, zmax=0.0, dist=None, seed=None, **kw):
+    """Fit a smooth surface to one cluster of hypocentres.
+
+    The points are rotated into their best-fit plane (PCA), the off-plane
+    offset is regressed on the in-plane coordinates with an RBF SVR whose
+    ``C`` and ``epsilon`` come from a randomized cross-validated search, and
+    the fit is extended ``xtrap`` of the cluster size beyond its extent.
+
+    Parameters
+    ----------
+    xyz : (n, 3) array
+    n_iter : int
+        Parameter draws in the randomized search.
+    xtrap : float
+        Extension beyond the data, as a fraction of its along-strike and
+        down-dip size.
+    zmin, zmax : float
+        Depth window kept by ``Fit.grid``, metres, z up.
+    dist : dict, optional
+        Search distributions; defaults to SURF's ``C ~ U(1, 101)``,
+        ``epsilon ~ U(50, 650)``.
+    seed : int, optional
+    **kw
+        Passed to ``RandomizedSearchCV``.
+
+    Returns
+    -------
+    Fit
+    """
+    _sk()
+    from scipy.stats import uniform
+    from sklearn.model_selection import RandomizedSearchCV
+    from sklearn.svm import SVR
+    xyz = np.asarray(xyz, float)
+    c, R = frame(xyz)
+    uvw = (xyz - c) @ R.T
+    dist = dist or {"C": uniform(1, 100), "epsilon": uniform(50, 600)}
+    cv = RandomizedSearchCV(SVR(kernel="rbf", gamma="scale"), dist, n_iter=n_iter, random_state=seed, **kw)
+    cv.fit(uvw[:, :2], uvw[:, 2])
+    lo, hi = uvw[:, :2].min(axis=0), uvw[:, :2].max(axis=0)
+    ext = xtrap * (hi - lo)
+    box = (lo[0] - ext[0], hi[0] + ext[0], lo[1] - ext[1], hi[1] + ext[1])
+    mis = np.abs(uvw[:, 2] - cv.best_estimator_.predict(uvw[:, :2]))
+    return Fit(c, R, cv.best_estimator_, box, (zmin, zmax), dict(cv.best_params_), mis)
+
+
+def run(xyz, min_size=50, merge_kw=None, fit_kw=None, seed=None):
+    """Cluster, merge and fit a catalogue.
+
+    Returns
+    -------
+    labels : (n,) int ndarray
+        Merged labels, -1 for events in no fault.
+    fits : dict of int to Fit
+    """
+    xyz = np.asarray(xyz, float)
+    lab = merge(xyz, cluster(xyz, min_size), seed=seed, **(merge_kw or {}))
+    return lab, {int(i): fit(xyz[lab == i], seed=seed, **(fit_kw or {})) for i in np.unique(lab[lab >= 0])}

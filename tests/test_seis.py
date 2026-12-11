@@ -1,0 +1,120 @@
+import numpy as np
+import pytest
+
+from faultmesher import FaultSystem, PointCloudFault, mesh_surface
+from faultmesher import seis
+
+
+def plane(strike, dip, n=500, size=(20000, 12000), bend=0.0, noise=100.0, shift=(0, 0, -500), seed=0):
+    rng = np.random.default_rng(seed)
+    s, d = rng.uniform(0, size[0], n), rng.uniform(0, size[1], n)
+    a, b = np.radians(strike), np.radians(dip)
+    sv = np.array([np.sin(a), np.cos(a), 0])
+    dv = np.cos(b) * np.array([np.cos(a), -np.sin(a), 0]) + [0, 0, -np.sin(b)]
+    w = bend * np.sin(s / size[0] * np.pi)
+    p = s[:, None] * sv + d[:, None] * dv + w[:, None] * np.cross(sv, dv)
+    return p + rng.normal(scale=noise, size=p.shape) + shift
+
+
+def area(m):
+    a = m.xyz[m.ien]
+    return 0.5 * np.linalg.norm(np.cross(a[:, 1] - a[:, 0], a[:, 2] - a[:, 0]), axis=1)
+
+
+# frame and orientation
+
+@pytest.mark.parametrize("strike,dip", [(0, 30), (120, 60), (45, 85), (300, 90)])
+def test_frame_recovers_strike_dip(strike, dip):
+    p = plane(strike, dip, noise=1)
+    c, R = seis.frame(p)
+    st, dp = seis.strike_dip(R[2])
+    assert np.allclose(R @ R.T, np.eye(3), atol=1e-10)
+    assert R[1, 2] <= 1e-9
+    assert dp == pytest.approx(dip, abs=0.1)
+    if dip < 89:
+        assert (st - strike + 180) % 360 - 180 == pytest.approx(0, abs=0.1)
+
+
+def test_ransac_ignores_outliers():
+    rng = np.random.default_rng(3)
+    p = np.r_[plane(0, 90, n=400, noise=20), rng.uniform(-5000, 5000, (100, 3))]
+    n, d, inl = seis.ransac(p, tol=100, n_iter=300, seed=1)
+    assert abs(n[0]) == pytest.approx(1, abs=0.01)
+    assert len(inl) >= 390
+
+
+# point-cloud meshing in the fault plane
+
+@pytest.mark.parametrize("dip", [30, 70, 88, 90])
+def test_plane_frame_meshes_steep_faults(dip):
+    p = plane(0, dip, noise=0, n=3000)
+    m = mesh_surface(FaultSystem(cl=500, faults=[PointCloudFault(name="f", points=p, frame="plane")]),
+                     intersections="none")
+    assert area(m).sum() / 1e6 == pytest.approx(240, rel=0.08)
+    assert area(m).max() < 4 * 500 ** 2
+    c, R = seis.frame(p)
+    assert np.abs((m.xyz - c) @ R[2]).max() < 1.0
+
+
+def test_plane_frame_rejects_unknown_name():
+    with pytest.raises(ValueError, match="frame"):
+        PointCloudFault(name="f", points=plane(0, 45), frame="uv")
+
+
+def test_xy_frame_unchanged():
+    p = plane(0, 30, noise=0, n=2000)
+    m = mesh_surface(FaultSystem(cl=500, faults=[PointCloudFault(name="f", points=p)]), intersections="none")
+    r = np.abs(m.xyz[:, 2] + 500 + np.tan(np.radians(30)) * m.xyz[:, 0])
+    assert np.median(r) < 1
+
+
+# clustering, merging and fitting
+
+def test_fit_recovers_bent_surface():
+    pytest.importorskip("sklearn")
+    p = plane(60, 80, n=800, bend=1500, noise=100)
+    f = seis.fit(p, n_iter=3, seed=0)
+    assert f.dip == pytest.approx(80, abs=3)
+    c, R = seis.frame(p)
+    assert np.median(f.misfit) < 0.6 * np.median(np.abs((p - c) @ R[2]))
+    g = f.grid(500)
+    assert len(g) and g[:, 2].max() < 0 and g[:, 2].min() > -15000
+
+
+def test_fit_to_mesh():
+    pytest.importorskip("sklearn")
+    f = seis.fit(plane(0, 89, n=600), n_iter=2, seed=0)
+    m = mesh_surface(FaultSystem(cl=500, faults=[f.fault("f")]), intersections="none")
+    uvw = (m.xyz - f.c) @ f.R.T
+    assert np.abs(uvw[:, 2] - f.svr.predict(uvw[:, :2])).max() < 50
+    assert area(m).max() < 4 * 500 ** 2
+
+
+def test_merge_joins_coplanar_and_drops_single():
+    a = plane(0, 60, n=300, size=(8000, 8000), noise=50)
+    b = plane(0, 60, n=300, size=(8000, 8000), noise=50, shift=(0, 9000, -500), seed=1)
+    c = plane(90, 60, n=300, size=(8000, 8000), noise=50, shift=(40000, 40000, -500), seed=2)
+    xyz = np.r_[a, b, c]
+    lab = np.repeat([0, 1, 2], 300)
+    out = seis.merge(xyz, lab, tol=200, n_iter=200, seed=0)
+    assert len(np.unique(out[:600])) == 1 and out[0] >= 0
+    assert (out[600:] == -1).all()
+    out = seis.merge(xyz, lab, tol=200, n_iter=200, keep_single=True, seed=0)
+    assert set(out) == {0, 1}
+
+
+def test_run_two_faults():
+    pytest.importorskip("sklearn")
+    a = plane(0, 85, n=600, noise=80)
+    b = plane(0, 85, n=600, noise=80, shift=(0, 21000, -500), seed=1)
+    c = plane(100, 40, n=600, noise=80, shift=(60000, 0, -500), seed=2)
+    lab, fits = seis.run(np.r_[a, b, c], min_size=50, merge_kw={"keep_single": True},
+                         fit_kw={"n_iter": 2}, seed=0)
+    dips = sorted(round(f.dip) for f in fits.values())
+    assert len(fits) == 2 and abs(dips[0] - 40) < 3 and abs(dips[1] - 85) < 3
+
+
+def test_project_utm():
+    xyz, crs = seis.project([-121.0, -121.1], [36.5, 36.6], [5.0, 10.0])
+    assert crs == "EPSG:32610"
+    assert np.allclose(xyz[:, 2], [-5000, -10000])
