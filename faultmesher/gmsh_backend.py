@@ -1,3 +1,5 @@
+import warnings
+
 import numpy as np
 
 import faultmesher
@@ -88,6 +90,21 @@ def mesh_surface(sys, algorithm=DEFAULT_ALGORITHM, optimize=True,
         gmsh.model.occ.synchronize()
         if intersections == "conform":
             gmsh.model.mesh.setSize(gmsh.model.getEntities(0), sys.cl)
+            owner = {t: n for n, ts in surf_tags_by_name for t in ts}
+            thin = set()
+            for _, t in gmsh.model.getEntities(2):
+                b = gmsh.model.getBoundary([(2, t)], oriented=False)
+                h = 2 * gmsh.model.occ.getMass(2, t) / sum(gmsh.model.occ.getMass(1, abs(c)) for _, c in b)
+                if h < sys.cl / 20:
+                    thin.add(owner.get(t, "?"))
+                elif h < sys.cl:
+                    pts = gmsh.model.getBoundary([(2, t)], oriented=False, recursive=True)
+                    gmsh.model.mesh.setSize(pts, h)
+            if thin:
+                warnings.warn(
+                    f"slivers of width < cl/20 on {sorted(thin)}: a trace tip or a crossing "
+                    f"sits very close to another fault or edge; FaultSystem.snap_tips may fix it",
+                    RuntimeWarning, stacklevel=3)
         else:
             for pt, cl in point_size.items():
                 gmsh.model.mesh.setSize([(0, pt)], cl)
@@ -143,6 +160,13 @@ def _fragment(gmsh, tags_by_name, lifted):
     _, kids = gmsh.model.occ.fragment(obj[:1], obj[1:])
     it = iter(kids)
     new = {n: sorted({t for _ in ts for d, t in next(it) if d == 2}) for n, ts in solid}
+    seen = {}
+    for n, ts in new.items():
+        for t in ts:
+            if t in seen:
+                raise ValueError(f"faults {seen[t]!r} and {n!r} overlap in the same plane; "
+                                 f"conforming meshes need them disjoint or only touching")
+            seen[t] = n
     return [(n, new.get(n, ts)) for n, ts in tags_by_name]
 
 

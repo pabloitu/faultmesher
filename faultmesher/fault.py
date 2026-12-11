@@ -255,6 +255,52 @@ class FaultSystem:
             faultmesher.log(f"  left alone: {entry[0]} / {entry[1]} ({entry[2]})")
         return {"n_trimmed": n_trimmed, "skipped": skipped}
 
+    def snap_tips(self, tol):
+        """Move trace tips that nearly touch another trace onto it.
+
+        A tip that stops short of another trace (by up to ``tol``) is moved
+        to the closest point of that trace; a tip that overshoots it (by
+        up to ``tol``) is cut back to the crossing. With
+        ``intersections="conform"`` this turns near-junctions into exact
+        T or L junctions instead of slivers. Modifies traces in place.
+
+        Parameters
+        ----------
+        tol : float
+            Largest gap or overshoot to snap, in trace units.
+
+        Returns
+        -------
+        int
+            Number of tips moved.
+        """
+        from shapely.geometry import LineString, Point
+        from shapely.ops import nearest_points
+        import faultmesher
+
+        n = 0
+        for f in self.faults:
+            for k in (0, -1):
+                tip = Point(f.trace[k])
+                line = LineString(f.trace)
+                cross, near = [], []
+                for g in self.faults:
+                    if g is f:
+                        continue
+                    other = LineString(g.trace)
+                    ip = line.intersection(other)
+                    for q in getattr(ip, "geoms", [ip]):
+                        if q.geom_type == "Point" and 0 < tip.distance(q) <= tol:
+                            cross.append((tip.distance(q), q.coords[0]))
+                    d = tip.distance(other)
+                    if 0 < d <= tol:
+                        near.append((d, nearest_points(tip, other)[1].coords[0]))
+                if cross or near:
+                    f.trace[k] = min(cross or near)[1]
+                    n += 1
+        faultmesher.log(f"snap_tips: moved {n} tip(s)")
+        return n
+
     @classmethod
     def from_yaml(cls, path):
         """Load a FaultSystem from a YAML file.

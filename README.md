@@ -121,6 +121,8 @@ When two faults share a trace endpoint, each gets its own vertex there. The defa
 
 `intersections="conform"` (or `faultmesher run --conform`) goes further for trace faults: it cuts them against each other in gmsh before meshing, so faults that cross or meet, at the surface or at depth, share nodes and edges along the intersection line. Gridded and point-cloud faults are not cut yet; they are welded as before.
 
+Pieces narrower than `cl` (a crossing just below the top edge, say) are meshed finer so their triangles stay well shaped. A trace tip that misses or overshoots another trace by a few metres would leave a sliver; faultmesher warns, and `sys_.snap_tips(tol)` moves such tips exactly onto the other trace before meshing. Coplanar faults that overlap are rejected. `tests/test_conform.py` checks all of this against exact geometry: X, T, L and Y junctions, dip combinations, crossings only at depth, small angles, and near-misses.
+
 ## Tectosaur output
 
 `mesh.write("scene.npz")` produces a numpy archive that maps directly onto tectosaur's `CombinedMesh`:
