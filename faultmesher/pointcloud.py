@@ -107,13 +107,22 @@ def hull_boundary(xy):
     return xy[hull.vertices]
 
 
-def sample_z(points, sample_xy):
-    """Interpolate z at (x, y) query locations from a scattered cloud."""
+def sample_z(points, sample_xy, k=12):
+    """Interpolate z at (x, y) query locations from a scattered cloud.
+
+    Linear inside the cloud's hull; outside it (boundary nodes off the hull
+    by round-off or smoothing), a least-squares plane through the ``k``
+    nearest points.
+    """
     from scipy.interpolate import griddata
+    from scipy.spatial import KDTree
+    sample_xy = np.asarray(sample_xy, dtype=float)
     z = griddata(points[:, :2], points[:, 2], sample_xy, method="linear")
-    if np.isnan(z).any():
-        z_fallback = griddata(
-            points[:, :2], points[:, 2], sample_xy, method="nearest"
-        )
-        z = np.where(np.isfinite(z), z, z_fallback)
+    out = np.isnan(z)
+    if out.any():
+        k = min(k, len(points))
+        nb = KDTree(points[:, :2]).query(sample_xy[out], k=k)[1].reshape(-1, k)
+        p = points[nb]
+        A = np.concatenate([np.ones(p.shape[:2] + (1,)), p[..., :2] - sample_xy[out][:, None]], axis=2)
+        z[out] = (np.linalg.pinv(A) @ p[..., 2:])[:, 0, 0]
     return z

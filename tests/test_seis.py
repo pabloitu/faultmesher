@@ -65,7 +65,7 @@ def test_xy_frame_unchanged():
     p = plane(0, 30, noise=0, n=2000)
     m = mesh_surface(FaultSystem(cl=500, faults=[PointCloudFault(name="f", points=p)]), intersections="none")
     r = np.abs(m.xyz[:, 2] + 500 + np.tan(np.radians(30)) * m.xyz[:, 0])
-    assert np.median(r) < 1
+    assert r.max() < 1
 
 
 # clustering, merging and fitting

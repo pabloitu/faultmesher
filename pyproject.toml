@@ -30,3 +30,6 @@ faultmesher = "faultmesher.cli:main"
 
 [tool.setuptools.packages.find]
 include = ["faultmesher*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

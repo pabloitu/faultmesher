@@ -34,15 +34,15 @@ def project(lon, lat, depth_km, crs=None):
     xyz : (n, 3) ndarray
     crs : str
     """
-    from pyproj import CRS, Transformer
     from pyproj.aoi import AreaOfInterest
     from pyproj.database import query_utm_crs_info
+    from faultmesher.gridded import project as proj
     lon, lat = np.asarray(lon, float), np.asarray(lat, float)
     if crs is None:
         lo, la = float(np.mean(lon)), float(np.mean(lat))
         info = query_utm_crs_info(datum_name="WGS 84", area_of_interest=AreaOfInterest(lo, la, lo, la))
         crs = f"EPSG:{info[0].code}"
-    x, y = Transformer.from_crs("EPSG:4326", CRS(crs), always_xy=True).transform(lon, lat)
+    x, y = proj(lon, lat, "EPSG:4326", crs)
     return np.c_[x, y, -1e3 * np.asarray(depth_km, float)], crs
 
 
