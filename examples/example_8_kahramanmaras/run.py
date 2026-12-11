@@ -6,13 +6,12 @@ https://doi.org/10.5281/zenodo.8089273 (CC-BY-4.0). Cropped to events
 from 6 February 2023, 35.8-38.8 N, 35.4-39.6 E, depth < 30 km, with
 horizontal error < 2 km and vertical error < 4 km: 10 734 events.
 
-The aftershocks form long bands a few km wide and only ~10 km deep, so
-the clusters are line-like or depth-banded and the points do not
-constrain their dip: with SURF's plain PCA, half of them come out
-dipping 10-15 degrees. For this strike-slip sequence ``vertical_if=0.25``
-takes the vertical plane through each cluster's long axis unless the
-cluster is clearly a sheet, and ``seg`` cuts the 100+ km bands into
-20 km pieces.
+Location errors here are of the order of 1-2 km, so ``seis.planes``
+groups events by the plane they line up on with a 1 km tolerance, keeps
+patches connected within 3 km and twice as dense as their surroundings,
+and searches planes steeper than 60 degrees (a strike-slip prior: the
+aftershocks sit in a ~10 km depth band and shallow planes only slice
+it). ``seg`` cuts the long strands into 30 km pieces before fitting.
 Writes ``earthquakes.vtp`` and ``faults.vtu``.
 """
 import numpy as np
@@ -24,8 +23,9 @@ from faultmesher import FaultSystem, seis
 cat = pd.read_csv("lomax2023_kahramanmaras.csv.gz")
 xyz, crs = seis.project(cat.lon, cat.lat, cat.depth)
 
-labels, fits = seis.run(xyz, min_size=100, cluster_selection_method="leaf", seg=20e3, seed=0,
-                        merge_kw={"keep_single": True}, fit_kw={"n_iter": 4, "zmin": -20000, "vertical_if": 0.25})
+labels, fits = seis.run(xyz, min_size=100, seed=0, seg=30e3,
+                        planes_kw={"tol": 1000, "eps": 3000, "min_dip": 60, "contrast": 2},
+                        fit_kw={"n_iter": 4, "zmin": -20000})
 print(f"{crs}: {len(fits)} faults from {np.sum(labels >= 0)} of {len(cat)} events")
 for i, f in sorted(fits.items(), key=lambda kv: -np.sum(labels == kv[0]))[:10]:
     print(f"  f{i}: {np.sum(labels == i):5d} events, strike {f.strike:5.1f}, dip {f.dip:4.1f}, "

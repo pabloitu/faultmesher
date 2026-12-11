@@ -5,9 +5,15 @@ Data: Shelly (2020), "A high-resolution seismic catalog for the initial
 https://doi.org/10.5066/P9JN6H0N (public domain). Cropped to
 35.4-36.2 N, 118.0-117.2 W, depth < 20 km: 33 738 events, 4-16 July 2019.
 
-HDBSCAN's default ("eom") lumps the whole L-shaped sequence into one
-cluster; "leaf" separates its faults. Writes ``earthquakes.vtp`` (events
-with their fault label) and ``faults.vtu``.
+SURF's density clustering does poorly here: HDBSCAN's default lumps the
+whole L-shaped sequence into one cluster, and its "leaf" clusters are
+8 km blobs whose fitted planes point anywhere. ``seis.planes`` instead
+groups events by the plane they line up on (sequential RANSAC, 300 m
+tolerance, patches connected within 1.5 km and three times denser than
+their surroundings). Planes are searched steeper than 60 degrees, a prior
+for this strike-slip sequence: shallower ones only slice the diffuse
+aftershock cloud. Writes ``earthquakes.vtp`` (events with their fault label) and
+``faults.vtu``.
 """
 import numpy as np
 import pandas as pd
@@ -18,8 +24,8 @@ from faultmesher import FaultSystem, seis
 cat = pd.read_csv("shelly2020_ridgecrest.csv.gz")
 xyz, crs = seis.project(cat.lon, cat.lat, cat.depth)
 
-labels, fits = seis.run(xyz, min_size=50, cluster_selection_method="leaf", seg=10e3, seed=0,
-                        merge_kw={"keep_single": True}, fit_kw={"n_iter": 4, "zmin": -15000, "vertical_if": 0.6})
+labels, fits = seis.run(xyz, min_size=150, seed=0, planes_kw={"tol": 300, "eps": 1500, "min_dip": 60, "contrast": 3},
+                        fit_kw={"n_iter": 4, "zmin": -15000})
 print(f"{crs}: {len(fits)} faults from {np.sum(labels >= 0)} of {len(cat)} events")
 for i, f in sorted(fits.items(), key=lambda kv: -np.sum(labels == kv[0]))[:10]:
     print(f"  f{i}: {np.sum(labels == i):5d} events, strike {f.strike:5.1f}, dip {f.dip:4.1f}, "

@@ -79,7 +79,7 @@ mesh = sys_.build_surface_mesh(intersections="none")
 
 `fit.fault()` meshes in the fault's own plane, so steep and vertical faults get even triangles. Any point cloud can do the same with `PointCloudFault(..., frame="plane")`.
 
-Options beyond SURF, needed on real aftershock sequences: `cluster_selection_method="leaf"` (passed to HDBSCAN) separates the faults of a dense sequence that the default lumps into one cluster; `seg` cuts long clusters into pieces along strike before fitting; `vertical_if` fits clusters whose dip the points do not constrain (`seis.planarity`, near 1 for a line-like band) about the vertical plane through their long axis.
+On dense aftershock sequences SURF's density clustering gives blobs (or one cluster for the whole sequence), and a surface fitted to a blob points anywhere. `seis.planes` groups events by the plane they line up on instead: sequential RANSAC with locally drawn triplets, inliers split into connected patches, and a patch kept only if it is a sheet and its events within `tol` are `contrast` times denser than those just off the plane (a slice through a diffuse cloud is not). Use it with `seis.run(..., planes_kw={...})`. Other options: `seg` cuts long clusters into pieces along strike before fitting, and `vertical_if` fits clusters whose dip the points do not constrain (`seis.planarity` near 1) about the vertical plane through their long axis.
 
 Three examples run the workflow on real catalogues, each with its cropped data in the folder and the source and licence in `run.py`:
 

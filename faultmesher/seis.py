@@ -98,8 +98,25 @@ def frame(xyz, vertical_if=None):
     return c, np.vstack([s, d, np.cross(s, d)])
 
 
-def ransac(xyz, tol=500.0, n_iter=500, seed=None, chunk=100):
+def ransac(xyz, tol=500.0, n_iter=500, seed=None, chunk=100, min_dip=0.0, k=None):
     """Plane with the most points within ``tol`` of it, from random triplets.
+
+    Parameters
+    ----------
+    xyz : (n, 3) array
+    tol : float
+        Inlier distance.
+    n_iter : int
+        Trial planes.
+    seed : int or Generator, optional
+    chunk : int
+        Trial planes scored at once (memory).
+    min_dip : float
+        Only consider planes dipping at least this much (degrees).
+    k : int, optional
+        Draw each triplet from a point and two of its ``k`` nearest
+        neighbours, so trials follow local structure instead of joining
+        distant events.
 
     Returns
     -------
@@ -110,17 +127,107 @@ def ransac(xyz, tol=500.0, n_iter=500, seed=None, chunk=100):
     """
     xyz = np.asarray(xyz, float)
     rng = np.random.default_rng(seed)
-    idx = np.array([rng.choice(len(xyz), 3, replace=False) for _ in range(n_iter)])
+    if k:
+        from scipy.spatial import cKDTree
+        a = rng.integers(len(xyz), size=n_iter)
+        nb = cKDTree(xyz).query(xyz[a], k=min(k, len(xyz)))[1]
+        j = np.argsort(rng.random((n_iter, nb.shape[1] - 1)), axis=1)[:, :2] + 1
+        idx = np.c_[a, np.take_along_axis(nb, j, axis=1)]
+    else:
+        idx = np.array([rng.choice(len(xyz), 3, replace=False) for _ in range(n_iter)])
     tri = xyz[idx]
     nrm = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
     ln = np.linalg.norm(nrm, axis=1)
     ok = ln > 1e-8
     nrm, tri = nrm[ok] / ln[ok, None], tri[ok]
+    ok = np.abs(nrm[:, 2]) <= np.cos(np.radians(min_dip)) + 1e-12
+    nrm, tri = nrm[ok], tri[ok]
+    if not len(nrm):
+        return np.array([1.0, 0, 0]), 0.0, np.array([], int)
     off = -np.einsum("ij,ij->i", nrm, tri[:, 0])
     cnt = np.concatenate([(np.abs(nrm[i:i + chunk] @ xyz.T + off[i:i + chunk, None]) <= tol).sum(axis=1)
                           for i in range(0, len(nrm), chunk)])
     b = int(np.argmax(cnt))
     return nrm[b], float(off[b]), np.flatnonzero(np.abs(xyz @ nrm[b] + off[b]) <= tol)
+
+
+def planes(xyz, tol=300.0, min_size=100, eps=1500.0, min_dip=30.0, flat=0.35, contrast=2.0, n_iter=3000, k=30,
+           max_planes=100, seed=None):
+    """Label hypocentres by the fault planes they line up on (sequential RANSAC).
+
+    Repeatedly finds the plane holding the most remaining events within
+    ``tol``, splits its inliers into patches connected within ``eps``,
+    and keeps the patches that have ``min_size`` events, are sheets
+    (``planarity`` below ``flat``) and stand out of their surroundings:
+    over the patch, the events within ``tol`` of the plane must be
+    ``contrast`` times denser than those between ``tol`` and ``3 * tol``
+    (a slice through a diffuse cloud has no contrast). Their events are
+    removed and the search goes on. Unlike density clustering, events are grouped by the
+    plane they sit on, so a fault network is split at its junctions and
+    a diffuse cloud is left out.
+
+    Parameters
+    ----------
+    xyz : (n, 3) array
+    tol : float
+        Inlier distance, about the location error, metres.
+    min_size : int
+        Smallest patch kept.
+    eps : float
+        Linking distance between events of one patch, metres.
+    min_dip : float
+        Shallowest plane searched, degrees. Hypocentres in a
+        depth band line up on horizontal planes; raise this to skip them.
+    flat : float
+        Largest ``planarity`` of a kept patch.
+    contrast : float
+        Smallest density contrast of a kept patch.
+    n_iter, k : int
+        RANSAC trials and neighbours (see ``ransac``).
+    max_planes : int
+    seed : int, optional
+
+    Returns
+    -------
+    (n,) int ndarray
+        Labels 0..m-1, -1 for events on no plane.
+    """
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    from scipy.spatial import cKDTree
+    xyz = np.asarray(xyz, float)
+    rng = np.random.default_rng(seed)
+    left, out, m = np.arange(len(xyz)), np.full(len(xyz), -1), 0
+    for _ in range(3 * max_planes):
+        if len(left) < min_size or m >= max_planes:
+            break
+        nrm, off, inl = ransac(xyz[left], tol, n_iter, seed=rng, min_dip=min_dip, k=k)
+        if len(inl) < min_size:
+            break
+        idx = left[inl]
+        pr = cKDTree(xyz[idx]).query_pairs(eps, output_type="ndarray").reshape(-1, 2)
+        comp = connected_components(coo_matrix((np.ones(len(pr)), (pr[:, 0], pr[:, 1])),
+                                               shape=(len(idx), len(idx))), directed=False)[1]
+        taken = np.zeros(len(idx), bool)
+        dist = xyz[left] @ nrm + off
+        e1 = np.cross(nrm, [0.0, 0.0, 1.0]) if abs(nrm[2]) < 0.99 else np.array([1.0, 0, 0])
+        e1 /= np.linalg.norm(e1)
+        uv = xyz[left] @ np.c_[e1, np.cross(nrm, e1)]
+        for c in np.unique(comp):
+            j = comp == c
+            if j.sum() < min_size or planarity(xyz[idx[j]]) >= flat:
+                continue
+            lo, hi = uv[inl[j]].min(axis=0), uv[inl[j]].max(axis=0)
+            box = np.all((uv >= lo) & (uv <= hi), axis=1)
+            core = np.sum(box & (np.abs(dist) <= tol))
+            shell = np.sum(box & (np.abs(dist) > tol) & (np.abs(dist) <= 3 * tol))
+            if core >= contrast * shell / 2:
+                out[idx[j]] = m
+                m += 1
+                taken |= j
+        drop = idx[taken] if taken.any() else idx[comp == np.bincount(comp).argmax()]
+        left = np.setdiff1d(left, drop)
+    return out
 
 
 def cluster(xyz, min_size=50, **kw):
@@ -312,7 +419,7 @@ def split(xyz, labels, seg):
     return out
 
 
-def run(xyz, min_size=50, merge_kw=None, fit_kw=None, seed=None, seg=None, min_fit=None, **kw):
+def run(xyz, min_size=50, merge_kw=None, fit_kw=None, seed=None, seg=None, min_fit=None, planes_kw=None, **kw):
     """Cluster, merge and fit a catalogue.
 
     Parameters
@@ -328,6 +435,10 @@ def run(xyz, min_size=50, merge_kw=None, fit_kw=None, seed=None, seg=None, min_f
     min_fit : int, optional
         Fit only clusters with at least this many events; defaults to
         ``min_size``.
+    planes_kw : dict, optional
+        Group events with ``planes`` (sequential RANSAC) instead of SURF's
+        HDBSCAN clustering and coplanar merging; better for dense
+        aftershock sequences, where density clusters are blobs.
     **kw
         Passed to ``cluster`` (e.g. ``cluster_selection_method="leaf"``,
         which separates the faults of a dense aftershock sequence that
@@ -340,7 +451,10 @@ def run(xyz, min_size=50, merge_kw=None, fit_kw=None, seed=None, seg=None, min_f
     fits : dict of int to Fit
     """
     xyz = np.asarray(xyz, float)
-    lab = merge(xyz, cluster(xyz, min_size, **kw), seed=seed, **(merge_kw or {}))
+    if planes_kw is not None:
+        lab = planes(xyz, min_size=min_size, seed=seed, **planes_kw)
+    else:
+        lab = merge(xyz, cluster(xyz, min_size, **kw), seed=seed, **(merge_kw or {}))
     if seg:
         lab = split(xyz, lab, seg)
     ids = [i for i in np.unique(lab[lab >= 0]) if np.sum(lab == i) >= (min_fit or min_size)]
