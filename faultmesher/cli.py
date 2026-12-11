@@ -33,6 +33,8 @@ def main(argv=None):
                      help="gmsh 2D meshing algorithm")
     run.add_argument("--no-weld", action="store_true",
                      help="skip vertex welding between fault meshes")
+    run.add_argument("--conform", action="store_true",
+                     help="share nodes along fault intersections, also at depth")
     run.add_argument("--no-optimize", action="store_true",
                      help="skip the Netgen optimizer pass")
     run.add_argument("-q", "--quiet", action="store_true",
@@ -62,7 +64,7 @@ def run_cmd(args):
     surf = sys_.build_surface_mesh(
         algorithm=args.algorithm,
         optimize=not args.no_optimize,
-        intersections="none" if args.no_weld else "weld",
+        intersections="conform" if args.conform else "none" if args.no_weld else "weld",
     )
     surf.write(out_path)
 

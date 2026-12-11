@@ -232,3 +232,37 @@ def test_point_cloud_boundary_keeps_a_concave_outline():
     c = surf.centroids()
     assert not ((c[:, 0] > 1550) & (c[:, 1] > 1550)).any()
     assert np.allclose(surf.xyz[:, 2], -0.1 * surf.xyz[:, 0], atol=1e-6)
+
+
+def test_conform_shares_nodes_at_depth():
+    v = Fault(name="V", trace=np.array([[0, -6000], [0, 6000]]), top_depth=0, bottom_depth=-8000, dip=90)
+    d = Fault(name="D", trace=np.array([[-3000, -6000], [-3000, 6000]]), top_depth=0, bottom_depth=-8000, dip=45)
+    x = Fault(name="X", trace=np.array([[-5000, 0], [5000, 0]]), top_depth=0, bottom_depth=-6000, dip=90)
+    surf = mesh_surface(make_system([v, d, x], cl=500), intersections="conform")
+    nodes = {n: set(np.unique(surf.ien[surf.tag_mask(n)])) for n in surf.fault_names}
+    vd = surf.xyz[sorted(nodes["V"] & nodes["D"])]
+    assert len(vd) >= 20
+    assert np.allclose(vd[:, 0], 0, atol=1e-6) and np.allclose(vd[:, 2], -3000, atol=1e-6)
+    assert len(nodes["V"] & nodes["X"]) >= 10
+    assert surf.areas().min() > 0.01 * 500 ** 2
+
+
+def test_conform_without_crossings_matches_none():
+    a = Fault(name="A", trace=np.array([[0, 0], [5000, 0]]), top_depth=0, bottom_depth=-4000, dip=90)
+    b = Fault(name="B", trace=np.array([[0, 3000], [5000, 3000]]), top_depth=0, bottom_depth=-4000, dip=90)
+    sa = mesh_surface(make_system([a, b], cl=500), intersections="conform")
+    sb = mesh_surface(make_system([a, b], cl=500), intersections="none")
+    assert sa.n_cells == sb.n_cells and set(sa.fault_names) == {"A", "B"}
+
+
+def test_conform_with_point_cloud_fault():
+    from faultmesher import PointCloudFault
+    g = np.linspace(0, 3000, 16)
+    x, y = np.meshgrid(g, g)
+    pc = PointCloudFault(name="P", points=np.c_[x.ravel() + 10000, y.ravel(), -0.2 * x.ravel()])
+    v = Fault(name="V", trace=np.array([[0, -2000], [0, 2000]]), top_depth=0, bottom_depth=-2000, dip=90)
+    w = Fault(name="W", trace=np.array([[-2000, 0], [2000, 0]]), top_depth=0, bottom_depth=-2000, dip=90)
+    surf = mesh_surface(make_system([pc, v, w], cl=250), intersections="conform")
+    assert set(surf.fault_names) == {"P", "V", "W"}
+    p = surf.xyz[np.unique(surf.ien[surf.tag_mask("P")])]
+    assert np.allclose(p[:, 2], -0.2 * (p[:, 0] - 10000), atol=1e-6)

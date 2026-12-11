@@ -13,7 +13,7 @@ ALGORITHMS = {
     "bamg": 7,
 }
 DEFAULT_ALGORITHM = "delaunay"
-INTERSECTIONS = ("weld", "none")
+INTERSECTIONS = ("weld", "conform", "none")
 DEFAULT_INTERSECTIONS = "weld"
 TRIANGLE_TYPE = 2
 
@@ -38,10 +38,14 @@ def mesh_surface(sys, algorithm=DEFAULT_ALGORITHM, optimize=True,
         Run the Netgen optimizer after generation.
     verbose : bool
         Let gmsh print to stdout.
-    intersections : {"weld", "none"}
+    intersections : {"weld", "conform", "none"}
         "weld" calls merge_meshes after generation to fuse near-duplicate
-        vertices within `merge_tolerance` of each other; "none" leaves
-        the meshes independent.
+        vertices within `merge_tolerance` of each other. "conform"
+        fragments the trace faults against each other before meshing, so
+        faults that cross or meet, at the surface or at depth, share
+        nodes and edges along the intersection line; gridded and point-cloud
+        faults are left out of it and then welded. "none" leaves the meshes
+        independent.
     merge_tolerance : float, optional
         Distance threshold for "weld". Defaults to 0.1 * sys.cl.
     write_msh : str, optional
@@ -79,9 +83,14 @@ def mesh_surface(sys, algorithm=DEFAULT_ALGORITHM, optimize=True,
             if lifter is not None:
                 z_lifters[fault.name] = lifter
 
+        if intersections == "conform":
+            surf_tags_by_name = _fragment(gmsh, surf_tags_by_name, z_lifters)
         gmsh.model.occ.synchronize()
-        for pt, cl in point_size.items():
-            gmsh.model.mesh.setSize([(0, pt)], cl)
+        if intersections == "conform":
+            gmsh.model.mesh.setSize(gmsh.model.getEntities(0), sys.cl)
+        else:
+            for pt, cl in point_size.items():
+                gmsh.model.mesh.setSize([(0, pt)], cl)
         for i, (name, tags) in enumerate(surf_tags_by_name):
             phys = gmsh.model.addPhysicalGroup(2, tags, tag=i + 1)
             gmsh.model.setPhysicalName(2, phys, name)
@@ -109,7 +118,7 @@ def mesh_surface(sys, algorithm=DEFAULT_ALGORITHM, optimize=True,
         if getattr(fault, "extend_to_surface", False):
             _extend_to_surface(surf, fault)
 
-    if intersections == "weld":
+    if intersections == "weld" or (intersections == "conform" and z_lifters):
         tol = merge_tolerance if merge_tolerance is not None else 0.1 * sys.cl
         surf.merge_meshes(tolerance=tol)
 
@@ -119,6 +128,22 @@ def mesh_surface(sys, algorithm=DEFAULT_ALGORITHM, optimize=True,
         f"intersections={intersections}"
     )
     return surf
+
+
+def _fragment(gmsh, tags_by_name, lifted):
+    """Cut the 3D (trace) fault surfaces at their mutual intersections.
+
+    Returns ``tags_by_name`` with each fault's surfaces replaced by its
+    fragments. Lifted faults still sit flat at z=0 and are left out.
+    """
+    solid = [(n, t) for n, t in tags_by_name if n not in lifted]
+    obj = [(2, t) for _, ts in solid for t in ts]
+    if len(solid) < 2:
+        return tags_by_name
+    _, kids = gmsh.model.occ.fragment(obj[:1], obj[1:])
+    it = iter(kids)
+    new = {n: sorted({t for _ in ts for d, t in next(it) if d == 2}) for n, ts in solid}
+    return [(n, new.get(n, ts)) for n, ts in tags_by_name]
 
 
 def _add_any_fault(gmsh, fault, cl, point_size):

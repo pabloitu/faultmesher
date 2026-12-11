@@ -119,7 +119,7 @@ faults:
 
 When two faults share a trace endpoint, each gets its own vertex there. The default `intersections="weld"` fuses near-duplicate vertices after meshing so the result is watertight at the junction. `intersections="none"` leaves them alone.
 
-Faults that cross *under the surface* without sharing a trace endpoint are not handled yet — coming in a later release.
+`intersections="conform"` (or `faultmesher run --conform`) goes further for trace faults: it cuts them against each other in gmsh before meshing, so faults that cross or meet, at the surface or at depth, share nodes and edges along the intersection line. Gridded and point-cloud faults are not cut yet; they are welded as before.
 
 ## Tectosaur output
 
