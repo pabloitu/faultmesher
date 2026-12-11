@@ -390,3 +390,31 @@ def test_tip_tol_trims_buried_overshoot():
 def test_tip_tol_keeps_small_faults():
     m, _ = tipped([F("A", (-6000, 0), (6000, 0)), F("B", (0, 50), (0, 250), bot=-300)])
     assert "B" in m.fault_names
+
+
+# regressions from real networks (Chile crustal model, GEM/SARA)
+
+REAL = {
+    "AR-0236i": [[8149.0, 26253.1], [14879.1, 13797.9], [15865.7, 1295.6], [17655.4, -538.2]],
+    "AR-0236j": [[-3344.5, -1324.8], [222.0, 3839.5], [8.4, 6210.8], [2318.5, 9340.7], [7794.3, 18000.1],
+                 [8414.9, 23805.1]],
+    "CL-006b": [[-65656.8, -157596.6], [-66316.6, -149395.1], [-69551.3, -141412.3], [-69661.5, -130084.8],
+                [-71632.4, -106803.2], [-71291.4, -91653.2]],
+    "CL-013": [[-46685.8, -105465.9], [-53354.3, -118801.7], [-65399.7, -132784.4], [-69068.2, -139787.6]],
+}
+
+
+@pytest.mark.filterwarnings("ignore:.*trace bends")
+@pytest.mark.parametrize("a,b,da,db", [("AR-0236i", "AR-0236j", 72, 72), ("CL-006b", "CL-013", 87, 72)])
+def test_real_polylines_crossing_at_depth(a, b, da, db):
+    global CL
+    prev, CL = CL, 2000.0
+    try:
+        check([F(a, *REAL[a], dip=da, bot=-20000), F(b, *REAL[b], dip=db, bot=-20000)], quality=1)
+    finally:
+        CL = prev
+
+
+def test_micro_gap_t_junction_is_joined():
+    m, p = tipped([F("A", (-6000, 0), (6000, 0)), F("B", (0, 2e-5), (0, 6000))], tol=None)
+    assert p == 0 and shared(m, "A", "B") == pytest.approx(8000)

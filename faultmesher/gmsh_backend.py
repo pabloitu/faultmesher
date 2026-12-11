@@ -81,6 +81,8 @@ def mesh_surface(sys, algorithm=DEFAULT_ALGORITHM, optimize=True,
         gmsh.option.setNumber("Mesh.MeshSizeExtendFromBoundary", 1)
         gmsh.option.setNumber("Mesh.MeshSizeFromPoints", 1)
         gmsh.option.setNumber("Mesh.MeshSizeFromCurvature", 0)
+        if intersections == "conform":
+            gmsh.option.setNumber("Geometry.ToleranceBoolean", 1e-6 * sys.cl)
         gmsh.model.add("fault_system")
 
         faults = list(sys.faults)
@@ -297,7 +299,13 @@ def _add_any_fault(gmsh, fault, cl, point_size):
 
 
 def _add_trace_fault(gmsh, fault, cl, point_size):
-    """Build a trace-based fault as a ruled OCC surface."""
+    """Build a trace-based fault in OCC.
+
+    A polyline fault is one planar quad per trace segment (the bottom edge
+    is a rigid copy of the top, so each strip is flat); planar faces keep
+    OCC's intersections exact, where ruled faces through polylines lost
+    parts of some crossings at depth. A spline fault is a ruled surface.
+    """
     occ = gmsh.model.occ
     trace = fault.resampled_trace()
     off = fault.bottom_offset()
@@ -312,15 +320,15 @@ def _add_trace_fault(gmsh, fault, cl, point_size):
         point_size[tp] = cl
         point_size[bp] = cl
 
-    if fault.curve_type == "spline":
-        top_curves = [occ.addSpline(top_pts)]
-        bot_curves = [occ.addSpline(bot_pts)]
-    else:
-        top_curves = [occ.addLine(top_pts[k], top_pts[k + 1])
-                      for k in range(len(top_pts) - 1)]
-        bot_curves = [occ.addLine(bot_pts[k], bot_pts[k + 1])
-                      for k in range(len(bot_pts) - 1)]
+    if fault.curve_type != "spline":
+        side = [occ.addLine(t, b) for t, b in zip(top_pts, bot_pts)]
+        return [occ.addPlaneSurface([occ.addCurveLoop([
+            occ.addLine(top_pts[k], top_pts[k + 1]), side[k + 1],
+            occ.addLine(bot_pts[k + 1], bot_pts[k]), side[k]])])
+            for k in range(len(top_pts) - 1)]
 
+    top_curves = [occ.addSpline(top_pts)]
+    bot_curves = [occ.addSpline(bot_pts)]
     top_wire = occ.addWire(top_curves)
     bot_wire = occ.addWire(bot_curves)
     result = occ.addThruSections([top_wire, bot_wire],
