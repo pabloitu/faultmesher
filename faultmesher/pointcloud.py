@@ -28,12 +28,16 @@ class PointCloudFault:
     boundary_step : float, optional
         Arc-length step for boundary resampling in mesh units.
         Defaults to the system cl at meshing time.
+    boundary : (m, 2) array, optional
+        Outline in place of the convex hull, for clouds whose outline is
+        not convex (a slab between a curved trench and a depth contour).
     """
 
     name: str
     points: object
     boundary_smooth: float = 0.0
     boundary_step: Optional[float] = None
+    boundary: Optional[object] = None
 
     def __post_init__(self):
         self.points = _load_points(self.points)
@@ -50,6 +54,12 @@ class PointCloudFault:
             raise ValueError(
                 f"PointCloudFault {self.name!r}: boundary_smooth must be >= 0"
             )
+        if self.boundary is not None:
+            self.boundary = np.asarray(self.boundary, dtype=float)[:, :2]
+            if len(self.boundary) < 3:
+                raise ValueError(
+                    f"PointCloudFault {self.name!r}: boundary needs at least 3 vertices"
+                )
 
 
 def _load_points(arg):

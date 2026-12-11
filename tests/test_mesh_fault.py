@@ -219,3 +219,16 @@ def test_vtu_roundtrip_geometry(tmp_path):
     loaded = SurfaceMesh.read(str(path))
     assert loaded.n_cells == surf.n_cells
     assert loaded.n_points == surf.n_points
+
+def test_point_cloud_boundary_keeps_a_concave_outline():
+    from faultmesher import PointCloudFault
+    g = np.linspace(0, 3000, 31)
+    x, y = np.meshgrid(g, g)
+    pts = np.c_[x.ravel(), y.ravel(), -0.1 * x.ravel()]
+    pts = pts[~((pts[:, 0] > 1500) & (pts[:, 1] > 1500))]
+    out = np.array([[0, 0], [3000, 0], [3000, 1500], [1500, 1500], [1500, 3000], [0, 3000]], float)
+    f = PointCloudFault(name="L", points=pts, boundary=out)
+    surf = mesh_surface(make_system([f], cl=250))
+    c = surf.centroids()
+    assert not ((c[:, 0] > 1550) & (c[:, 1] > 1550)).any()
+    assert np.allclose(surf.xyz[:, 2], -0.1 * surf.xyz[:, 0], atol=1e-6)

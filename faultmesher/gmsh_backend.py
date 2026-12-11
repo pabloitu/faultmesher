@@ -219,7 +219,7 @@ def _add_point_cloud_fault(gmsh, fault, system_cl, point_size):
     from faultmesher.gridded import resample_polygon, smooth_polygon
     from faultmesher.pointcloud import hull_boundary, sample_z
 
-    poly = hull_boundary(fault.points[:, :2])
+    poly = hull_boundary(fault.points[:, :2]) if fault.boundary is None else fault.boundary
     step = fault.boundary_step if fault.boundary_step is not None else system_cl
     poly = resample_polygon(poly, step)
     poly = smooth_polygon(poly, fault.boundary_smooth)
