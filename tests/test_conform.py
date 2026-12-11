@@ -418,3 +418,32 @@ def test_real_polylines_crossing_at_depth(a, b, da, db):
 def test_micro_gap_t_junction_is_joined():
     m, p = tipped([F("A", (-6000, 0), (6000, 0)), F("B", (0, 2e-5), (0, 6000))], tol=None)
     assert p == 0 and shared(m, "A", "B") == pytest.approx(8000)
+
+
+@pytest.mark.parametrize("case", ["gap at surface, crosses at depth", "overshoot at surface, gap at depth"])
+def test_tip_tol_junction_only_at_depth(case):
+    if case.startswith("gap"):
+        b = F("B", (0, 150), (4243, 4393), dip=85)
+    else:
+        b = F("B", (4243, 4093), (0, -150), dip=85)
+    a = F("A", (-8000, 0), (8000, 0))
+    m0 = mesh_surface(FaultSystem(cl=CL, faults=[a, b]), intersections="conform")
+    m, p = tipped([a, b], tol=500)
+    assert p == 0 and min_angle(m.xyz, m.ien) > 25
+    assert shared(m, "A", "B") == pytest.approx(8000 / np.sin(np.radians(85)), rel=0.02)
+    assert shared(m0, "A", "B") < 0.8 * shared(m, "A", "B")
+
+
+def test_tip_tol_drops_strip_above_crossing_of_buried_fault():
+    a = F("A", (-8000, 0), (8000, 0))
+    c = F("C", (-6000, 40), (6000, 40), dip=60, top=-2000, bot=-8000)
+    m, p = tipped([a, c], tol=300)
+    assert p == 0 and min_angle(m.xyz, m.ien) > 25
+    assert shared(m, "A", "C") == pytest.approx(12000, rel=1e-6)
+    assert m.xyz[np.unique(m.ien[m.tag_mask("C")]), 2].max() < -2000 - 40 * np.tan(np.radians(60)) + 1
+
+
+def test_tip_tol_keeps_short_last_segment():
+    f = F("B", (0, 2000), (0, 6000), (30, 6020))
+    m, _ = tipped([F("A", (-6000, 0), (6000, 0)), f])
+    assert m.areas()[m.tag_mask("B")].sum() == pytest.approx(area(f), rel=1e-9)
