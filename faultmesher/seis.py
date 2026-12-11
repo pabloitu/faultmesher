@@ -54,12 +54,27 @@ def strike_dip(n):
     return (np.degrees(np.arctan2(n[0], n[1])) + 90) % 360, np.degrees(np.arccos(np.clip(-n[2], -1, 1)))
 
 
-def frame(xyz):
+def planarity(xyz):
+    """Ratio of the two smallest principal spreads of a cloud.
+
+    Near 0 for a thin sheet, whose normal is well defined; near 1 for a
+    line-like cloud (a long, narrow band of aftershocks), whose dip the
+    points do not constrain.
+    """
+    ev = np.linalg.svd(np.cov((np.asarray(xyz, float) - np.mean(xyz, axis=0)).T))[1]
+    return float(np.sqrt(ev[2] / ev[1]))
+
+
+def frame(xyz, vertical_if=None):
     """Fault-plane frame of a point cloud.
 
     Parameters
     ----------
     xyz : (n, 3) array
+    vertical_if : float, optional
+        If ``planarity(xyz)`` exceeds this, the dip is taken as
+        unconstrained and the plane is the vertical one through the
+        cloud's long axis.
 
     Returns
     -------
@@ -72,7 +87,11 @@ def frame(xyz):
     """
     xyz = np.asarray(xyz, float)
     c = xyz.mean(axis=0)
-    n = np.linalg.svd(np.cov((xyz - c).T))[2][-1]
+    v = np.linalg.svd(np.cov((xyz - c).T))[2]
+    n = v[-1]
+    if vertical_if is not None and planarity(xyz) > vertical_if:
+        n = np.cross(v[0], [0.0, 0.0, 1.0])
+        n /= np.linalg.norm(n)
     st, dp = np.radians(strike_dip(n))
     s = np.array([np.sin(st), np.cos(st), 0.0])
     d = np.cos(dp) * np.array([np.cos(st), -np.sin(st), 0.0]) + np.array([0, 0, -np.sin(dp)])
@@ -218,7 +237,7 @@ class Fit:
         return PointCloudFault(name=name, points=self.grid(spacing), frame=(self.c, self.R), **kw)
 
 
-def fit(xyz, n_iter=5, xtrap=0.1, zmin=-15000.0, zmax=0.0, dist=None, seed=None, **kw):
+def fit(xyz, n_iter=5, xtrap=0.1, zmin=-15000.0, zmax=0.0, dist=None, seed=None, vertical_if=None, **kw):
     """Fit a smooth surface to one cluster of hypocentres.
 
     The points are rotated into their best-fit plane (PCA), the off-plane
@@ -240,6 +259,9 @@ def fit(xyz, n_iter=5, xtrap=0.1, zmin=-15000.0, zmax=0.0, dist=None, seed=None,
         Search distributions; defaults to SURF's ``C ~ U(1, 101)``,
         ``epsilon ~ U(50, 650)``.
     seed : int, optional
+    vertical_if : float, optional
+        See ``frame``: above this planarity the surface is fitted about
+        the vertical plane through the cluster's long axis.
     **kw
         Passed to ``RandomizedSearchCV``.
 
@@ -252,7 +274,7 @@ def fit(xyz, n_iter=5, xtrap=0.1, zmin=-15000.0, zmax=0.0, dist=None, seed=None,
     from sklearn.model_selection import RandomizedSearchCV
     from sklearn.svm import SVR
     xyz = np.asarray(xyz, float)
-    c, R = frame(xyz)
+    c, R = frame(xyz, vertical_if)
     uvw = (xyz - c) @ R.T
     dist = dist or {"C": uniform(1, 100), "epsilon": uniform(50, 600)}
     cv = RandomizedSearchCV(SVR(kernel="rbf", gamma="scale"), dist, n_iter=n_iter, random_state=seed, **kw)
@@ -264,15 +286,63 @@ def fit(xyz, n_iter=5, xtrap=0.1, zmin=-15000.0, zmax=0.0, dist=None, seed=None,
     return Fit(c, R, cv.best_estimator_, box, (zmin, zmax), dict(cv.best_params_), mis)
 
 
-def run(xyz, min_size=50, merge_kw=None, fit_kw=None, seed=None):
+def split(xyz, labels, seg):
+    """Cut clusters longer than ``seg`` (map view) into pieces along their long axis.
+
+    A long, straight-ish rupture often holds several strands or bends; one
+    surface fitted to all of it can lie flat. Pieces of at most ``seg``
+    metres along the cluster's horizontal principal axis are fitted
+    separately.
+
+    Returns
+    -------
+    (n,) int ndarray
+        New labels, 0..m-1, -1 kept.
+    """
+    xyz, labels = np.asarray(xyz, float), np.asarray(labels)
+    out, m = np.full(len(labels), -1), 0
+    for i in np.unique(labels[labels >= 0]):
+        k = np.flatnonzero(labels == i)
+        xy = xyz[k, :2] - xyz[k, :2].mean(axis=0)
+        s = xy @ np.linalg.svd(np.cov(xy.T))[0][:, 0]
+        n = max(1, int(np.ceil(np.ptp(s) / seg)))
+        b = np.minimum(((s - s.min()) / (np.ptp(s) + 1e-9) * n).astype(int), n - 1)
+        out[k] = m + b
+        m += n
+    return out
+
+
+def run(xyz, min_size=50, merge_kw=None, fit_kw=None, seed=None, seg=None, min_fit=None, **kw):
     """Cluster, merge and fit a catalogue.
+
+    Parameters
+    ----------
+    xyz : (n, 3) array
+    min_size : int
+        HDBSCAN minimum cluster size.
+    merge_kw, fit_kw : dict, optional
+        Passed to ``merge`` and ``fit``.
+    seed : int, optional
+    seg : float, optional
+        Split merged clusters longer than this (metres) before fitting.
+    min_fit : int, optional
+        Fit only clusters with at least this many events; defaults to
+        ``min_size``.
+    **kw
+        Passed to ``cluster`` (e.g. ``cluster_selection_method="leaf"``,
+        which separates the faults of a dense aftershock sequence that
+        the default lumps together).
 
     Returns
     -------
     labels : (n,) int ndarray
-        Merged labels, -1 for events in no fault.
+        Labels of the fitted clusters, -1 for events in no fault.
     fits : dict of int to Fit
     """
     xyz = np.asarray(xyz, float)
-    lab = merge(xyz, cluster(xyz, min_size), seed=seed, **(merge_kw or {}))
-    return lab, {int(i): fit(xyz[lab == i], seed=seed, **(fit_kw or {})) for i in np.unique(lab[lab >= 0])}
+    lab = merge(xyz, cluster(xyz, min_size, **kw), seed=seed, **(merge_kw or {}))
+    if seg:
+        lab = split(xyz, lab, seg)
+    ids = [i for i in np.unique(lab[lab >= 0]) if np.sum(lab == i) >= (min_fit or min_size)]
+    lab = np.where(np.isin(lab, ids), lab, -1)
+    return lab, {int(i): fit(xyz[lab == i], seed=seed, **(fit_kw or {})) for i in ids}

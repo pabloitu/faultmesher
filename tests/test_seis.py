@@ -118,3 +118,42 @@ def test_project_utm():
     xyz, crs = seis.project([-121.0, -121.1], [36.5, 36.6], [5.0, 10.0])
     assert crs == "EPSG:32610"
     assert np.allclose(xyz[:, 2], [-5000, -10000])
+
+
+def test_planarity_sheet_vs_line():
+    sheet = plane(0, 70, n=800, noise=50)
+    rng = np.random.default_rng(4)
+    line = np.c_[rng.uniform(0, 30000, 800), rng.normal(0, 1500, 800), rng.normal(-8000, 1500, 800)]
+    assert seis.planarity(sheet) < 0.1
+    assert seis.planarity(line) > 0.8
+
+
+def test_vertical_if_on_line_like_cloud():
+    rng = np.random.default_rng(5)
+    a = np.radians(40)
+    s = rng.uniform(0, 30000, 800)
+    line = np.c_[s * np.sin(a), s * np.cos(a), np.zeros(800)] + np.c_[rng.normal(0, 1500, (800, 2)), rng.normal(-8000, 1500, 800)]
+    st, dp = seis.strike_dip(seis.frame(line, vertical_if=0.6)[1][2])
+    assert dp == pytest.approx(90, abs=1e-6)
+    assert min(abs(st - 40), abs(st - 220)) < 3
+    st, dp = seis.strike_dip(seis.frame(plane(0, 60, n=800, noise=50), vertical_if=0.6)[1][2])
+    assert dp == pytest.approx(60, abs=1)
+
+
+def test_split_long_cluster():
+    p = plane(0, 85, n=2000, size=(55000, 12000), noise=50)
+    lab = seis.split(p, np.zeros(len(p), int), 20000)
+    assert set(lab) == {0, 1, 2}
+    assert all(np.ptp(p[lab == i, 1]) <= 20000 for i in range(3))
+    y = [p[lab == i, 1].mean() for i in range(3)]
+    assert np.all(np.diff(y) > 0) or np.all(np.diff(y) < 0)
+
+
+def test_run_with_split_and_min_fit():
+    pytest.importorskip("sklearn")
+    p = plane(0, 85, n=1500, size=(45000, 12000), noise=80)
+    lab, fits = seis.run(p, min_size=50, seg=20000, min_fit=100, seed=0, merge_kw={"keep_single": True},
+                         fit_kw={"n_iter": 2})
+    assert len(fits) >= 2
+    assert all(np.sum(lab == i) >= 100 and np.ptp(p[lab == i, 1]) <= 20000 + 1 for i in fits)
+    assert all(abs(f.dip - 85) < 5 for f in fits.values())

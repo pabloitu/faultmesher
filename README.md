@@ -79,6 +79,14 @@ mesh = sys_.build_surface_mesh(intersections="none")
 
 `fit.fault()` meshes in the fault's own plane, so steep and vertical faults get even triangles. Any point cloud can do the same with `PointCloudFault(..., frame="plane")`.
 
+Options beyond SURF, needed on real aftershock sequences: `cluster_selection_method="leaf"` (passed to HDBSCAN) separates the faults of a dense sequence that the default lumps into one cluster; `seg` cuts long clusters into pieces along strike before fitting; `vertical_if` fits clusters whose dip the points do not constrain (`seis.planarity`, near 1 for a line-like band) about the vertical plane through their long axis.
+
+Three examples run the workflow on real catalogues, each with its cropped data in the folder and the source and licence in `run.py`:
+
+- `example_7_ridgecrest`: Shelly (2020) USGS relocations of the 2019 Ridgecrest sequence.
+- `example_8_kahramanmaras`: Lomax (2023) NLL-SSST-coherence relocations of the 2023 SE Turkey sequence.
+- `example_9_salar_grande`: crustal microseismicity from the Riedel-Hornig et al. Chilean margin catalogue, next to the Salar Grande fault.
+
 ## YAML and CLI
 
 For runs that you want to repeat or share, write the scene as YAML:
