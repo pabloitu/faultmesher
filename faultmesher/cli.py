@@ -35,6 +35,8 @@ def main(argv=None):
                      help="skip vertex welding between fault meshes")
     run.add_argument("--conform", action="store_true",
                      help="share nodes along fault intersections, also at depth")
+    run.add_argument("--tip-tol", type=float, default=None,
+                     help="with --conform, make tips within this distance of a fault end on it")
     run.add_argument("--no-optimize", action="store_true",
                      help="skip the Netgen optimizer pass")
     run.add_argument("-q", "--quiet", action="store_true",
@@ -65,6 +67,7 @@ def run_cmd(args):
         algorithm=args.algorithm,
         optimize=not args.no_optimize,
         intersections="conform" if args.conform else "none" if args.no_weld else "weld",
+        tip_tol=args.tip_tol,
     )
     surf.write(out_path)
 

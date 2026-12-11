@@ -339,3 +339,54 @@ def test_snap_tips_leaves_far_tips():
     s = FaultSystem(cl=CL, faults=[F("A", (-6000, 0), (6000, 0)), F("B", (0, 100), (0, 6000))])
     assert s.snap_tips(25) == 0
     assert np.allclose(s.faults[1].trace[0], [0, 100])
+
+
+# tip_tol: near T-junctions in 3D
+
+def shared(m, a, b):
+    eb = set(map(tuple, edges(m.ien[m.tag_mask(b)])))
+    sh = np.array([x for x in map(tuple, edges(m.ien[m.tag_mask(a)])) if x in eb], dtype=int).reshape(-1, 2)
+    return np.linalg.norm(m.xyz[sh[:, 0]] - m.xyz[sh[:, 1]], axis=1).sum()
+
+
+def tipped(faults, tol=300.0):
+    m = mesh_surface(FaultSystem(cl=CL, faults=list(faults)), intersections="conform", tip_tol=tol)
+    by = {f.name: m.ien[m.tag_mask(f.name)] for f in faults}
+    p = sum(pierce(m.xyz, edges(by[a]), by[b]) + pierce(m.xyz, edges(by[b]), by[a]) for a, b in combinations(by, 2))
+    return m, p
+
+
+@pytest.mark.parametrize("y", [-150, -50, -1, 1, 50, 150])
+def test_tip_tol_vertical_t(y):
+    m, p = tipped([F("A", (-6000, 0), (6000, 0)), F("B", (0, y), (0, 6000))])
+    assert p == 0 and min_angle(m.xyz, m.ien) > 30
+    assert shared(m, "A", "B") == pytest.approx(8000)
+    assert m.areas()[m.tag_mask("B")].sum() == pytest.approx(6000 * 8000, rel=1e-9)
+
+
+@pytest.mark.parametrize("dip,gap", [(60, 100), (60, -100), (89, 0), (89, 200)])
+def test_tip_tol_dipping_t(dip, gap):
+    m, p = tipped([F("A", (-6000, 0), (6000, 0), dip=89), F("B", (0, 6000 + gap), (0, gap), dip=dip)])
+    width = 8000 / np.sin(np.radians(dip))
+    assert p == 0 and min_angle(m.xyz, m.ien) > 25
+    assert shared(m, "A", "B") == pytest.approx(width, rel=0.02)
+
+
+def test_tip_tol_leaves_side_by_side_tips():
+    fs = [F("A", (-6000, 0), (6000, 0)), F("B", (5800, 200), (16000, 200))]
+    m, p = tipped(fs)
+    assert shared(m, "A", "B") == 0
+    for f in fs:
+        assert m.areas()[m.tag_mask(f.name)].sum() == pytest.approx(area(f), rel=1e-9)
+
+
+def test_tip_tol_trims_buried_overshoot():
+    m, p = tipped([F("A", (-6000, 0), (6000, 0), dip=89),
+                   F("B", (0, 6000), (0, 300), dip=89, top=-2000)], tol=400)
+    assert p == 0 and min_angle(m.xyz, m.ien) > 25
+    assert shared(m, "A", "B") > 0.9 * 6000
+
+
+def test_tip_tol_keeps_small_faults():
+    m, _ = tipped([F("A", (-6000, 0), (6000, 0)), F("B", (0, 50), (0, 250), bot=-300)])
+    assert "B" in m.fault_names

@@ -22,7 +22,7 @@ TRIANGLE_TYPE = 2
 
 def mesh_surface(sys, algorithm=DEFAULT_ALGORITHM, optimize=True,
                  verbose=False, intersections=DEFAULT_INTERSECTIONS,
-                 merge_tolerance=None, write_msh=None):
+                 merge_tolerance=None, write_msh=None, tip_tol=None):
     """Mesh a FaultSystem with gmsh's OCC kernel.
 
     Each fault is meshed as an independent ruled surface (top edge from
@@ -52,6 +52,13 @@ def mesh_surface(sys, algorithm=DEFAULT_ALGORITHM, optimize=True,
         Distance threshold for "weld". Defaults to 0.1 * sys.cl.
     write_msh : str, optional
         Path to also save the raw .msh file (for inspection in gmsh GUI).
+    tip_tol : float, optional
+        Only with "conform". A trace fault whose tip edge comes within
+        ``tip_tol`` of another trace fault, anywhere down-dip, is made to
+        end exactly on it: the tip is extended past the other fault, cut
+        there, and the overshoot is dropped. This turns near T-junctions
+        (tips a few tens of metres short or long, worse at depth for
+        non-vertical faults) into clean junctions instead of slivers.
 
     Returns
     -------
@@ -76,10 +83,15 @@ def mesh_surface(sys, algorithm=DEFAULT_ALGORITHM, optimize=True,
         gmsh.option.setNumber("Mesh.MeshSizeFromCurvature", 0)
         gmsh.model.add("fault_system")
 
+        faults = list(sys.faults)
+        tips = {}
+        if intersections == "conform" and tip_tol:
+            faults, tips = _extend_tips(faults, tip_tol)
+
         point_size = {}
         surf_tags_by_name = []
         z_lifters = {}
-        for fault in sys.faults:
+        for fault in faults:
             tags, lifter = _add_any_fault(gmsh, fault, sys.cl, point_size)
             surf_tags_by_name.append((fault.name, tags))
             if lifter is not None:
@@ -87,6 +99,8 @@ def mesh_surface(sys, algorithm=DEFAULT_ALGORITHM, optimize=True,
 
         if intersections == "conform":
             surf_tags_by_name = _fragment(gmsh, surf_tags_by_name, z_lifters)
+            if tips:
+                surf_tags_by_name = _drop_overshoot(gmsh, surf_tags_by_name, tips, sys.cl, tip_tol)
         gmsh.model.occ.synchronize()
         if intersections == "conform":
             gmsh.model.mesh.setSize(gmsh.model.getEntities(0), sys.cl)
@@ -145,6 +159,99 @@ def mesh_surface(sys, algorithm=DEFAULT_ALGORITHM, optimize=True,
         f"intersections={intersections}"
     )
     return surf
+
+
+def _extend_tips(faults, tol, levels=5):
+    """Extend trace tips that run head-on into another trace fault.
+
+    A tip qualifies when, at every depth it shares with another trace
+    fault, the stretch of its strike line from ``tol`` (at most a quarter
+    of the trace) behind the tip to
+    ``3 * tol`` ahead of it crosses that fault, so the extended tip edge
+    passes through it from top to bottom. Returns the faults (extended
+    copies where needed) and, per trace fault, its tip edges as
+    ``(top, bottom, extension)``.
+    """
+    from dataclasses import replace
+    from shapely.geometry import LineString
+    from faultmesher.fault import Fault
+    trace = [f for f in faults if isinstance(f, Fault)]
+    lines = {f.name: (f.resampled_trace(), f.bottom_offset(), f.top_depth, f.bottom_depth) for f in trace}
+    out, tips = [], {}
+    for f in faults:
+        if not isinstance(f, Fault):
+            out.append(f)
+            continue
+        tr = f.resampled_trace().copy()
+        off = np.r_[f.bottom_offset(), f.bottom_depth - f.top_depth]
+        new = []
+        back = min(tol, 0.25 * np.linalg.norm(np.diff(tr, axis=0), axis=1).sum())
+        for k, j in ((0, 1), (-1, -2)):
+            u = tr[k] - tr[j]
+            u /= np.linalg.norm(u)
+            hit = False
+            for g, (gt, go, g0, g1) in lines.items():
+                lo, hi = max(f.bottom_depth, g1), min(f.top_depth, g0)
+                if g == f.name or hi - lo < 0.5 * (f.top_depth - f.bottom_depth):
+                    continue
+                hit = all(
+                    LineString([a - back * u, a + 3 * tol * u]).intersects(LineString(gt + go * (g0 - z) / (g0 - g1)))
+                    for z in np.linspace(lo, hi, levels)
+                    for a in [tr[k] + off[:2] * (f.top_depth - z) / (f.top_depth - f.bottom_depth)])
+                if hit:
+                    break
+            ext = 3 * tol if hit else 0.0
+            tr[k] = tr[k] + ext * u
+            new.append((k, ext))
+        if any(e for _, e in new):
+            f = replace(f, trace=tr, spline_resample=None)
+            off = np.r_[f.bottom_offset(), f.bottom_depth - f.top_depth]
+        tips[f.name] = [(np.r_[tr[k], f.top_depth], np.r_[tr[k], f.top_depth] + off, e) for k, e in new]
+        out.append(f)
+    return out, tips
+
+
+def _drop_overshoot(gmsh, tags_by_name, tips, cl, tol):
+    """Remove tip pieces: overshoots of extended tips, and slivers narrower than ``tol``.
+
+    A piece is a tip piece when two of its corners lie on a tip edge. It
+    is dropped if the tip was extended and the piece fits in the
+    extension, or if it is narrower than ``tol`` (twice area over
+    perimeter) and holds less than half of the original fault.
+    """
+    occ = gmsh.model.occ
+    occ.synchronize()
+    out, miss = [], []
+    for n, ts in tags_by_name:
+        if n not in tips:
+            out.append((n, ts))
+            continue
+        area = {t: occ.getMass(2, t) for t in ts}
+        orig = sum(area.values()) - sum(e * np.linalg.norm(b - a) for a, b, e in tips[n])
+        keep, hit = [], set()
+        for t in ts:
+            drop = False
+            pts = [np.array(gmsh.model.getValue(0, p, []))
+                   for _, p in gmsh.model.getBoundary([(2, t)], oriented=False, recursive=True)]
+            per = sum(occ.getMass(1, abs(c)) for _, c in gmsh.model.getBoundary([(2, t)], oriented=False))
+            for i, (top, bot, ext) in enumerate(tips[n]):
+                u = (bot - top) / np.linalg.norm(bot - top)
+                if sum(np.linalg.norm(np.cross(p - top, u)) < 1e-6 * cl for p in pts) < 2:
+                    continue
+                if ((ext and area[t] < 1.5 * ext * np.linalg.norm(bot - top))
+                        or (2 * area[t] / per < tol and area[t] < 0.5 * orig)):
+                    drop = True
+                    hit.add(i)
+            if drop:
+                occ.remove([(2, t)], recursive=True)
+            else:
+                keep.append(t)
+        miss += [n for i, (_, _, e) in enumerate(tips[n]) if e and i not in hit]
+        out.append((n, keep))
+    if miss:
+        warnings.warn(f"tip_tol: tips of {sorted(set(miss))} were extended but not cut back; "
+                      f"they are longer by 3 * tip_tol", RuntimeWarning, stacklevel=4)
+    return out
 
 
 def _fragment(gmsh, tags_by_name, lifted):
