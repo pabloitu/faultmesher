@@ -176,6 +176,16 @@ class FaultSystem:
         from faultmesher.gmsh_backend import mesh_surface
         return mesh_surface(self, **kwargs)
 
+    def to_splines(self, **kwargs):
+        """One smooth B-spline/NURBS surface per fault (see ``spline.fit``).
+
+        Returns
+        -------
+        dict of name -> spline.Surf
+        """
+        from faultmesher.spline import fit
+        return {f.name: fit(f, **kwargs) for f in self.faults}
+
     def trim_intersections(self, gap=1500.0, endpoint_frac=0.15):
         """Pull abutting trace tips back so fault surfaces stay disjoint.
 

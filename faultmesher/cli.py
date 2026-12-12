@@ -42,9 +42,22 @@ def main(argv=None):
     run.add_argument("-q", "--quiet", action="store_true",
                      help="suppress progress output")
 
+    spl = sub.add_parser("splines", help="fit a B-spline/NURBS surface to each fault of a YAML file")
+    spl.add_argument("config", help="path to YAML config")
+    spl.add_argument("-o", "--out", help="output .json or .npz (default <config_stem>_splines.json)")
+    spl.add_argument("--kind", default="bspline", choices=("bspline", "nurbs"))
+    spl.add_argument("--degree", type=int, default=None, help="default 3, or 1 (exact) for polyline traces")
+    spl.add_argument("--n-ctrl", type=int, nargs="+", default=None,
+                     help="control points per direction (one or two values); fewer smooth more")
+    spl.add_argument("--frame", default=None, choices=("xy", "plane"),
+                     help="fitting frame for gridded and point-cloud faults")
+    spl.add_argument("--vtk", help="also write a tessellation of the trimmed surfaces (.vtp/.vtk)")
+
     args = parser.parse_args(argv)
     if args.cmd == "run":
         return run_cmd(args)
+    if args.cmd == "splines":
+        return splines_cmd(args)
 
 
 def run_cmd(args):
@@ -73,6 +86,31 @@ def run_cmd(args):
 
     if not args.quiet:
         print(f"  wrote {out_path}: {surf.n_cells} tris, {surf.n_points} pts")
+    return 0
+
+
+def splines_cmd(args):
+    from faultmesher import spline
+    try:
+        sys_ = FaultSystem.from_yaml(args.config)
+    except (ValueError, OSError) as e:
+        sys.stderr.write(f"failed to load config: {e}\n")
+        return 1
+    n = None if args.n_ctrl is None else (args.n_ctrl[0] if len(args.n_ctrl) == 1 else tuple(args.n_ctrl[:2]))
+    surfs = sys_.to_splines(kind=args.kind, degree=args.degree, n_ctrl=n, frame=args.frame)
+    stem = os.path.splitext(args.config)[0]
+    out = args.out or f"{stem}_splines.json"
+    spline.write(surfs, out)
+    for s in surfs.values():
+        e = s.err
+        print(f"  {s.name}: {s.shape[0]}x{s.shape[1]} {args.kind}, degree ({s.p},{s.q}), "
+              f"fit rms {e['rms']:.1f} m, p95 {e['p95']:.1f} m, max {e['max']:.1f} m")
+    print(f"  wrote {out}")
+    if args.vtk:
+        import pyvista as pv
+        mb = pv.merge([s.to_pyvista() for s in surfs.values()])
+        mb.save(args.vtk)
+        print(f"  wrote {args.vtk}")
     return 0
 
 

@@ -148,6 +148,27 @@ m = CombinedMesh(list(data["names"]), data["pts"], data["tris"],
 
 Per-fault names are preserved so you can apply boundary conditions by fault.
 
+## Spline surfaces
+
+For isogeometric work, each fault can also be smoothed into one B-spline or NURBS patch on [0, 1]^2:
+
+```python
+from faultmesher import spline
+
+surfs = sys_.to_splines(kind="nurbs", n_ctrl=12)   # or spline.fit(fault, ...)
+s = surfs["main"]
+s.err                       # fit error in m: rms, p95, max, n
+s.eval(u, v, d=1)           # points and first derivatives
+s.closest(xyz); s.normals(u, v); s.tessellate(50)
+spline.write(surfs, "faults_splines.json")         # or .npz; spline.read(...)
+```
+
+Trace faults become ruled surfaces, degree (p, 1). By default they are exact: the cubic through a spline trace is the surface gmsh meshes, and a polyline is degree 1. `degree=3` with `n_ctrl` smooths a polyline's corners. Gridded and point-cloud faults (also `seis` fits) are fitted as an offset over a frame (`frame="xy"` or `"plane"`, the fault's own by default) by penalized least squares (`smooth`). Their outline is stored as a trimming polygon `s.trim` in parameter space. `extend_to_surface` strips are not included. `kind="nurbs"` writes the same surface with unit weights, since the fits are non-rational. The JSON holds degrees, knots, the control net (row-major, u then v), weights, trim and fit error per fault.
+
+CLI: `faultmesher splines config.yaml --kind nurbs --n-ctrl 20 --vtk splines.vtp` prints each fault's fit error and writes `config_splines.json`. On the example 3 slab, 20 x 20 control points fit the raster nodes to 18 m rms, 158 m max.
+
+Fault junctions are not handled: each fault is its own patch, and patches of crossing faults do not share curves.
+
 ## What faultmesher won't do
 
 - Volume meshing. Surfaces only.
