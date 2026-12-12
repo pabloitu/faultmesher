@@ -21,6 +21,7 @@ xyz, crs = seis.project(cat.lon, cat.lat, cat.depth)
 
 labels, fits = seis.run(xyz, min_size=25, seed=0,
                         planes_kw={"tol": 300, "eps": 1500, "min_dip": 30, "contrast": 2},
+                        join_kw={"angle": 15, "off": 500, "gap": 2000, "absorb": 1000},
                         fit_kw={"n_iter": 4, "zmin": -15000})
 print(f"{crs}: {len(fits)} faults from {np.sum(labels >= 0)} of {len(cat)} events")
 for i, f in sorted(fits.items(), key=lambda kv: -np.sum(labels == kv[0])):

@@ -393,6 +393,84 @@ def fit(xyz, n_iter=5, xtrap=0.1, zmin=-15000.0, zmax=0.0, dist=None, seed=None,
     return Fit(c, R, cv.best_estimator_, box, (zmin, zmax), dict(cv.best_params_), mis)
 
 
+def join(xyz, labels, angle=15.0, off=500.0, gap=2000.0, flat=0.2, absorb=None):
+    """Merge patches that belong to one fault.
+
+    Two patches are candidates when their planes are within ``angle``
+    degrees, each centroid is within ``off`` of the other's plane, and
+    their closest events are within ``gap``. Candidates are merged one
+    pair at a time, closest planes first, and only if the merged patch is
+    still a sheet (``planarity`` below ``flat``); planes are refitted
+    after each merge. A fault cut into many small patches (by gaps in the
+    seismicity or by RANSAC's tolerance) comes back as one, while parallel
+    strands that together would make a slab stay apart.
+
+    With ``absorb``, a last pass then folds each smaller patch into a
+    larger one when they are within ``angle``, the small patch's events
+    lie within ``absorb`` of the larger plane (median) and over its
+    extent: parallel strands of one damage zone become one fault.
+
+    Returns
+    -------
+    (n,) int ndarray
+        New labels, 0..m-1, -1 kept.
+    """
+    from scipy.spatial import cKDTree
+    xyz, lab = np.asarray(xyz, float), np.asarray(labels).copy()
+    cos = np.cos(np.radians(angle))
+    ids = [int(i) for i in np.unique(lab[lab >= 0])]
+    pts = {i: xyz[lab == i] for i in ids}
+
+    def geo(p):
+        c = p.mean(axis=0)
+        return c, np.linalg.svd(np.cov((p - c).T))[2][-1]
+
+    g = {i: geo(pts[i]) for i in ids}
+    tried = set()
+    while True:
+        best = None
+        for x in ids:
+            for y in ids:
+                if y <= x or (x, y) in tried:
+                    continue
+                (cx, nx), (cy, ny) = g[x], g[y]
+                d = max(abs((cy - cx) @ nx), abs((cx - cy) @ ny))
+                if abs(nx @ ny) >= cos and d <= off and (best is None or d < best[0]):
+                    best = (d, x, y)
+        if best is None:
+            break
+        _, x, y = best
+        tried.add((x, y))
+        if cKDTree(pts[x]).query(pts[y], distance_upper_bound=gap)[0].min() > gap:
+            continue
+        p = np.r_[pts[x], pts[y]]
+        if planarity(p) >= flat:
+            continue
+        pts[x], g[x] = p, geo(p)
+        lab[lab == y] = x
+        ids.remove(y)
+        del pts[y], g[y]
+        tried = {t for t in tried if x not in t}
+    if absorb:
+        for x in sorted(ids, key=lambda i: -len(pts[i])):
+            if x not in pts:
+                continue
+            c, n = g[x]
+            e = np.linalg.svd(np.cov((pts[x] - c).T))[2][:2]
+            uv = (pts[x] - c) @ e.T
+            lo, hi = uv.min(axis=0) - gap, uv.max(axis=0) + gap
+            for y in sorted(pts, key=lambda i: -len(pts[i])):
+                if y == x or len(pts[y]) > len(pts[x]) or abs(n @ g[y][1]) < cos:
+                    continue
+                q = (pts[y] - c) @ e.T
+                if (np.median(np.abs((pts[y] - c) @ n)) <= absorb
+                        and np.mean(np.all((q >= lo) & (q <= hi), axis=1)) > 0.8):
+                    lab[lab == y] = x
+                    del pts[y]
+    keep = np.unique(lab[lab >= 0])
+    return np.where(lab >= 0, np.searchsorted(keep, lab), -1)
+
+
 def split(xyz, labels, seg):
     """Cut clusters longer than ``seg`` (map view) into pieces along their long axis.
 
@@ -419,7 +497,8 @@ def split(xyz, labels, seg):
     return out
 
 
-def run(xyz, min_size=50, merge_kw=None, fit_kw=None, seed=None, seg=None, min_fit=None, planes_kw=None, **kw):
+def run(xyz, min_size=50, merge_kw=None, fit_kw=None, seed=None, seg=None, min_fit=None, planes_kw=None,
+        join_kw=None, **kw):
     """Cluster, merge and fit a catalogue.
 
     Parameters
@@ -439,6 +518,8 @@ def run(xyz, min_size=50, merge_kw=None, fit_kw=None, seed=None, seg=None, min_f
         Group events with ``planes`` (sequential RANSAC) instead of SURF's
         HDBSCAN clustering and coplanar merging; better for dense
         aftershock sequences, where density clusters are blobs.
+    join_kw : dict, optional
+        Then merge patches of one fault with ``join``.
     **kw
         Passed to ``cluster`` (e.g. ``cluster_selection_method="leaf"``,
         which separates the faults of a dense aftershock sequence that
@@ -455,6 +536,8 @@ def run(xyz, min_size=50, merge_kw=None, fit_kw=None, seed=None, seg=None, min_f
         lab = planes(xyz, min_size=min_size, seed=seed, **planes_kw)
     else:
         lab = merge(xyz, cluster(xyz, min_size, **kw), seed=seed, **(merge_kw or {}))
+    if join_kw is not None:
+        lab = join(xyz, lab, **join_kw)
     if seg:
         lab = split(xyz, lab, seg)
     ids = [i for i in np.unique(lab[lab >= 0]) if np.sum(lab == i) >= (min_fit or min_size)]

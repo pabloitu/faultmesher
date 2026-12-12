@@ -186,3 +186,20 @@ def test_ransac_min_dip_and_local():
     p = np.r_[plane(0, 89, n=800, noise=50), plane(0, 5, n=1600, noise=50, seed=3)]
     n, _, inl = seis.ransac(p, tol=200, n_iter=500, seed=0, min_dip=60, k=20)
     assert seis.strike_dip(n)[1] > 80 and len(inl) >= 700
+
+
+def test_join_merges_pieces_of_one_fault_only():
+    a = plane(0, 88, n=400, size=(10000, 10000), noise=80, seed=1)
+    b = plane(0, 88, n=400, size=(10000, 10000), noise=80, shift=(0, 11000, -500), seed=2)
+    c = plane(60, 88, n=400, size=(10000, 10000), noise=80, shift=(4000, 3000, -500), seed=3)
+    xyz = np.r_[a, b, c]
+    lab = seis.join(xyz, np.repeat([0, 1, 2], 400), angle=15, off=500, gap=2000)
+    assert lab[0] == lab[400] and lab[800] != lab[0] and lab.max() == 1
+
+
+def test_join_keeps_parallel_strands_unless_absorbed():
+    a = plane(0, 88, n=600, size=(20000, 10000), noise=60, seed=1)
+    b = plane(0, 88, n=300, size=(15000, 10000), noise=60, shift=(1500, 2000, -500), seed=2)
+    lab0 = np.repeat([0, 1], [600, 300])
+    assert seis.join(np.r_[a, b], lab0, angle=15, off=500, gap=3000).max() == 1
+    assert seis.join(np.r_[a, b], lab0, angle=15, off=500, gap=3000, absorb=2000).max() == 0
