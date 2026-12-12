@@ -203,3 +203,29 @@ def test_join_keeps_parallel_strands_unless_absorbed():
     lab0 = np.repeat([0, 1], [600, 300])
     assert seis.join(np.r_[a, b], lab0, angle=15, off=500, gap=3000).max() == 1
     assert seis.join(np.r_[a, b], lab0, angle=15, off=500, gap=3000, absorb=2000).max() == 0
+
+
+def test_surfaces_two_crossing_faults():
+    pytest.importorskip("sklearn")
+    rng = np.random.default_rng(8)
+    a = plane(0, 88, n=1500, size=(40000, 12000), noise=300, seed=1)
+    b = plane(60, 85, n=700, size=(20000, 12000), noise=300, shift=(-5000, 10000, -500), seed=2)
+    cloud = np.c_[rng.uniform(-15000, 25000, 500), rng.uniform(-5000, 45000, 500), rng.uniform(-12000, -500, 500)]
+    xyz = np.r_[a, b, cloud]
+    lab, fits = seis.surfaces(xyz, 2, tol=1000, min_dip=70, n_iter=5, seed=0, fit_kw={"n_iter": 1})
+    strikes = sorted(round(f.strike % 180) for f in fits.values())
+    assert len(fits) == 2
+    assert any(min(s, 180 - s) < 6 for s in strikes)
+    assert any(abs(s - 60) < 8 for s in strikes)
+    assert np.mean(lab[:1500] == np.bincount(lab[:1500][lab[:1500] >= 0]).argmax()) > 0.8
+    assert np.mean(lab[2200:] >= 0) < 0.3
+
+
+def test_surfaces_links_a_bent_fault():
+    pytest.importorskip("sklearn")
+    a = plane(0, 89, n=1000, size=(30000, 12000), noise=200, seed=1)
+    b = plane(25, 89, n=1000, size=(30000, 12000), noise=200, shift=(0, 30000, -500), seed=2)
+    xyz = np.r_[a, b]
+    lab, fits = seis.surfaces(xyz, 2, tol=1000, min_dip=70, eps=3000, n_iter=5, link=30, k=30, seed=0,
+                              fit_kw={"n_iter": 1})
+    assert len(fits) == 1 and np.mean(lab >= 0) > 0.8

@@ -65,7 +65,7 @@ def planarity(xyz):
     return float(np.sqrt(ev[2] / ev[1]))
 
 
-def frame(xyz, vertical_if=None):
+def frame(xyz, vertical_if=None, min_dip=None):
     """Fault-plane frame of a point cloud.
 
     Parameters
@@ -75,6 +75,8 @@ def frame(xyz, vertical_if=None):
         If ``planarity(xyz)`` exceeds this, the dip is taken as
         unconstrained and the plane is the vertical one through the
         cloud's long axis.
+    min_dip : float, optional
+        Likewise if the fitted plane dips less than this (degrees).
 
     Returns
     -------
@@ -89,7 +91,8 @@ def frame(xyz, vertical_if=None):
     c = xyz.mean(axis=0)
     v = np.linalg.svd(np.cov((xyz - c).T))[2]
     n = v[-1]
-    if vertical_if is not None and planarity(xyz) > vertical_if:
+    if ((vertical_if is not None and planarity(xyz) > vertical_if)
+            or (min_dip is not None and strike_dip(n)[1] < min_dip)):
         n = np.cross(v[0], [0.0, 0.0, 1.0])
         n /= np.linalg.norm(n)
     st, dp = np.radians(strike_dip(n))
@@ -344,7 +347,8 @@ class Fit:
         return PointCloudFault(name=name, points=self.grid(spacing), frame=(self.c, self.R), **kw)
 
 
-def fit(xyz, n_iter=5, xtrap=0.1, zmin=-15000.0, zmax=0.0, dist=None, seed=None, vertical_if=None, **kw):
+def fit(xyz, n_iter=5, xtrap=0.1, zmin=-15000.0, zmax=0.0, dist=None, seed=None, vertical_if=None, min_dip=None,
+        **kw):
     """Fit a smooth surface to one cluster of hypocentres.
 
     The points are rotated into their best-fit plane (PCA), the off-plane
@@ -369,6 +373,8 @@ def fit(xyz, n_iter=5, xtrap=0.1, zmin=-15000.0, zmax=0.0, dist=None, seed=None,
     vertical_if : float, optional
         See ``frame``: above this planarity the surface is fitted about
         the vertical plane through the cluster's long axis.
+    min_dip : float, optional
+        See ``frame``: the same if the fitted plane dips less than this.
     **kw
         Passed to ``RandomizedSearchCV``.
 
@@ -381,7 +387,7 @@ def fit(xyz, n_iter=5, xtrap=0.1, zmin=-15000.0, zmax=0.0, dist=None, seed=None,
     from sklearn.model_selection import RandomizedSearchCV
     from sklearn.svm import SVR
     xyz = np.asarray(xyz, float)
-    c, R = frame(xyz, vertical_if)
+    c, R = frame(xyz, vertical_if, min_dip)
     uvw = (xyz - c) @ R.T
     dist = dist or {"C": uniform(1, 100), "epsilon": uniform(50, 600)}
     cv = RandomizedSearchCV(SVR(kernel="rbf", gamma="scale"), dist, n_iter=n_iter, random_state=seed, **kw)
@@ -469,6 +475,138 @@ def join(xyz, labels, angle=15.0, off=500.0, gap=2000.0, flat=0.2, absorb=None):
                     del pts[y]
     keep = np.unique(lab[lab >= 0])
     return np.where(lab >= 0, np.searchsorted(keep, lab), -1)
+
+
+def surfaces(xyz, n, tol=2000.0, min_dip=60.0, eps=3000.0, n_iter=10, grow=0.3, link=None, k=None, sub=2000,
+             fit_kw=None, seed=None):
+    """A fixed number of large, possibly curved faults explaining a catalogue.
+
+    Starts from the ``n`` planes that each hold the most events within
+    ``tol`` (sequential RANSAC, planes steeper than ``min_dip``; events
+    within ``3 * tol`` of a found plane are left out of the next search, so
+    the next plane is another fault, not a parallel slice), then
+    alternates: fit a smooth surface to each fault's events (``fit``, in
+    its own plane frame, so the fault may bend), and give every event to
+    the nearest surface within ``tol`` over that surface's extent, keeping
+    only the largest group of a fault's events linked within ``eps`` (so a
+    far cluster that happens to sit on the extended plane is not taken). A bent
+    fault is followed as one surface instead of being cut into straight
+    pieces.
+
+    Parameters
+    ----------
+    xyz : (n, 3) array
+    n : int
+        Number of faults, e.g. 2 main ruptures and 1 secondary.
+    tol : float
+        Width of a fault's event band (half), metres: about the damage
+        zone plus the location error.
+    min_dip : float
+        Shallowest plane, degrees: starting planes, and each fault's frame
+        (a band of events wider than it is deep would otherwise fit flat).
+    eps : float
+        Linking distance between events of one fault, metres.
+    n_iter : int
+        Assign and refit rounds.
+    grow : float
+        Extension of each surface beyond its events while iterating, as a
+        fraction of its size, so a fault can follow its band of events
+        round a bend.
+    link : float, optional
+        Then join faults that continue each other: strikes within ``link``
+        degrees and the closest events of the two, within ``eps``, near
+        an end of each (a bent fault found as two pieces).
+    k : int, optional
+        Neighbours for the starting RANSAC triplets (see ``ransac``); local
+        triplets find long, thin bands of events, global ones find large
+        planes through a compact sequence.
+    sub : int
+        Events used per surface fit while iterating (SVR cost grows with
+        the square of the events).
+    fit_kw : dict, optional
+        Passed to the final ``fit`` of each fault.
+    seed : int, optional
+
+    Returns
+    -------
+    labels : (n,) int ndarray
+        0..n-1, -1 for events on no fault.
+    fits : dict of int to Fit
+    """
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    from scipy.spatial import cKDTree
+    xyz = np.asarray(xyz, float)
+    rng = np.random.default_rng(seed)
+    lab, left = np.full(len(xyz), -1), np.arange(len(xyz))
+    for j in range(n):
+        nrm, off, inl = ransac(xyz[left], tol, 3000, seed=rng, min_dip=min_dip, k=k)
+        lab[left[inl]] = j
+        left = left[np.abs(xyz[left] @ nrm + off) > 3 * tol]
+
+    def quick(p, final=False):
+        if len(p) > sub and not final:
+            p = p[rng.choice(len(p), sub, replace=False)]
+        if final:
+            return fit(p, seed=seed, **{"min_dip": min_dip, **(fit_kw or {})})
+        return fit(p, n_iter=1, xtrap=grow, dist={"C": [50.0], "epsilon": [tol / 4]}, seed=seed, min_dip=min_dip)
+
+    for it in range(n_iter + 1):
+        last = it == n_iter
+        fits = {j: quick(xyz[lab == j], last) for j in range(n) if np.sum(lab == j) >= 10}
+        if last:
+            break
+        d = np.full((len(xyz), n), np.inf)
+        for j, f in fits.items():
+            uvw = (xyz - f.c) @ f.R.T
+            u0, u1, v0, v1 = f.box
+            k = (uvw[:, 0] >= u0) & (uvw[:, 0] <= u1) & (uvw[:, 1] >= v0) & (uvw[:, 1] <= v1)
+            d[k, j] = np.abs(uvw[k, 2] - f.svr.predict(uvw[k, :2]))
+        new = np.where(d.min(axis=1) <= tol, d.argmin(axis=1), -1)
+        for j in range(n):
+            k = np.flatnonzero(new == j)
+            if len(k) > 1:
+                pr = cKDTree(xyz[k]).query_pairs(eps, output_type="ndarray").reshape(-1, 2)
+                comp = connected_components(coo_matrix((np.ones(len(pr)), (pr[:, 0], pr[:, 1])),
+                                                       shape=(len(k), len(k))), directed=False)[1]
+                new[k[comp != np.bincount(comp).argmax()]] = -1
+        if np.array_equal(new, lab):
+            fits = {j: quick(xyz[lab == j], True) for j in range(n) if np.sum(lab == j) >= 10}
+            break
+        lab = new
+    if link:
+        ids = sorted(fits)
+        root = {j: j for j in ids}
+
+        def top(j):
+            while root[j] != j:
+                j = root[j]
+            return j
+
+        for x in ids:
+            for y in ids:
+                if y <= x:
+                    continue
+                fx, fy = fits[x], fits[y]
+                if abs((fx.strike - fy.strike + 90) % 180 - 90) > link:
+                    continue
+                px, py = xyz[lab == x], xyz[lab == y]
+                dd, iy = cKDTree(py).query(px)
+                ix = int(np.argmin(dd))
+                if dd[ix] > eps:
+                    continue
+                ux, uy = (px - fx.c) @ fx.R[0], (py - fy.c) @ fy.R[0]
+                end = lambda u, i: min(u[i] - u.min(), u.max() - u[i]) < 0.15 * np.ptp(u)
+                if end(ux, ix) and end(uy, iy[ix]):
+                    root[top(y)] = top(x)
+        groups = sorted({top(j) for j in ids})
+        new = np.full(len(lab), -1)
+        for k, g in enumerate(groups):
+            new[np.isin(lab, [j for j in ids if top(j) == g])] = k
+        if len(groups) < len(ids):
+            lab = new
+            fits = {k: quick(xyz[lab == k], True) for k in range(len(groups))}
+    return lab, fits
 
 
 def split(xyz, labels, seg):
