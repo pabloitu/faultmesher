@@ -334,17 +334,66 @@ class Fit:
         uv = np.asarray(uv, float)
         return self.c + np.c_[uv, self.svr.predict(uv)] @ self.R
 
-    def grid(self, spacing=500.0):
-        """Gridded surface points, clipped to ``zlim`` (as SURF writes them)."""
-        u0, u1, v0, v1 = self.box
-        u, v = np.meshgrid(np.arange(u0, u1, spacing), np.arange(v0, v1, spacing))
-        p = self.surface(np.c_[u.ravel(), v.ravel()])
-        return p[(p[:, 2] > self.zlim[0]) & (p[:, 2] < self.zlim[1])]
+    def columns(self, spacing=500.0, reach=True):
+        """Down-dip columns of the surface cut exactly at ``zlim``.
 
-    def fault(self, name, spacing=500.0, **kw):
-        """A ``PointCloudFault`` from the grid, meshed in this fit's plane."""
+        Parameters
+        ----------
+        spacing : float
+            Grid step, metres.
+        reach : bool
+            Extend each column down-dip until it reaches both levels of
+            ``zlim`` (the fault then spans, e.g., the surface to 15 km, as
+            for a half-space); otherwise only the fitted box is used.
+
+        Returns
+        -------
+        list of (k, 3) arrays
+            Points of each column from top to bottom; the first and last
+            lie on the cut levels where the column crosses them.
+        """
+        u0, u1, v0, v1 = self.box
+        if reach:
+            sd = max(-self.R[1, 2], 0.05)
+            v0 = min(v0, (self.c[2] - self.zlim[1]) / sd - 2 * spacing)
+            v1 = max(v1, (self.c[2] - self.zlim[0]) / sd + 2 * spacing)
+        vs = np.arange(v0, v1 + spacing, spacing)
+        out = []
+        for u in np.arange(u0, u1 + spacing, spacing):
+            p = self.surface(np.c_[np.full(len(vs), u), vs])
+            z = p[:, 2]
+            k = np.flatnonzero((z <= self.zlim[1]) & (z >= self.zlim[0]))
+            if len(k) < 2:
+                continue
+            col = p[k]
+            for i, lev, j in ((k[0], self.zlim[1], k[0] - 1), (k[-1], self.zlim[0], k[-1] + 1)):
+                if 0 <= j < len(z) and (z[j] - lev) * (z[i] - lev) <= 0 and z[j] != z[i]:
+                    t = (lev - z[i]) / (z[j] - z[i])
+                    q = p[i] + t * (p[j] - p[i])
+                    q[2] = lev
+                    col = np.r_[[q], col] if lev == self.zlim[1] else np.r_[col, [q]]
+            out.append(col)
+        return out
+
+    def grid(self, spacing=500.0, reach=True):
+        """Gridded surface points within ``zlim``, with the cut edges (see ``columns``)."""
+        return np.concatenate(self.columns(spacing, reach))
+
+    def outline(self, spacing=500.0, reach=True):
+        """Outline of the cut surface in this fit's in-plane coordinates."""
+        cols = [(c - self.c) @ self.R[:2].T for c in self.columns(spacing, reach)]
+        return np.r_[[c[0] for c in cols], [c[-1] for c in cols[::-1]]]
+
+    def fault(self, name, spacing=500.0, reach=True, **kw):
+        """A ``PointCloudFault`` from the grid, meshed in this fit's plane.
+
+        Its outline follows the cut at ``zlim`` (top edge on the upper
+        level, e.g. 0 for a half-space) and no node is lifted above it.
+        """
         from faultmesher.pointcloud import PointCloudFault
-        return PointCloudFault(name=name, points=self.grid(spacing), frame=(self.c, self.R), **kw)
+        kw.setdefault("boundary", self.outline(spacing, reach))
+        kw.setdefault("zmax", self.zlim[1])
+        return PointCloudFault(name=name, points=self.grid(spacing, reach), frame=(self.c, self.R), **kw)
 
 
 def fit(xyz, n_iter=5, xtrap=0.1, zmin=-15000.0, zmax=0.0, dist=None, seed=None, vertical_if=None, min_dip=None,

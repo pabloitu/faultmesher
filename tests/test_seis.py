@@ -78,7 +78,7 @@ def test_fit_recovers_bent_surface():
     c, R = seis.frame(p)
     assert np.median(f.misfit) < 0.6 * np.median(np.abs((p - c) @ R[2]))
     g = f.grid(500)
-    assert len(g) and g[:, 2].max() < 0 and g[:, 2].min() > -15000
+    assert len(g) and g[:, 2].max() == 0 and g[:, 2].min() == -15000
 
 
 def test_fit_to_mesh():
@@ -229,3 +229,14 @@ def test_surfaces_links_a_bent_fault():
     lab, fits = seis.surfaces(xyz, 2, tol=1000, min_dip=70, eps=3000, n_iter=5, link=30, k=30, seed=0,
                               fit_kw={"n_iter": 1})
     assert len(fits) == 1 and np.mean(lab >= 0) > 0.8
+
+
+def test_fit_cut_at_levels():
+    pytest.importorskip("sklearn")
+    f = seis.fit(plane(30, 75, n=600, noise=80, shift=(0, 0, -2000)), n_iter=2, seed=0, zmin=-12000, zmax=0.0)
+    cols = f.columns(500)
+    assert all(c[0, 2] == 0 and c[-1, 2] == -12000 for c in cols)
+    m = mesh_surface(FaultSystem(cl=500, faults=[f.fault("f")]), intersections="none")
+    assert m.xyz[:, 2].max() <= 0 and np.sum(m.xyz[:, 2] == 0) > 10
+    m = mesh_surface(FaultSystem(cl=500, faults=[f.fault("f", reach=False)]), intersections="none")
+    assert m.xyz[:, 2].max() < -500

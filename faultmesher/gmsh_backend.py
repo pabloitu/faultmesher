@@ -483,8 +483,11 @@ def _add_point_cloud_fault(gmsh, fault, system_cl, point_size):
     def lifter(node_xyz):
         w = sample_z(cloud, node_xyz[:, :2])
         if not plane:
-            return w
-        return fault.frame[0] + np.c_[node_xyz[:, :2], w] @ fault.frame[1]
+            return w if fault.zmax is None else np.minimum(w, fault.zmax)
+        p = fault.frame[0] + np.c_[node_xyz[:, :2], w] @ fault.frame[1]
+        if fault.zmax is not None:
+            p[:, 2] = np.minimum(p[:, 2], fault.zmax)
+        return p
 
     return [surf], lifter
 

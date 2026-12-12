@@ -38,6 +38,9 @@ class PointCloudFault:
         and lifts along its normal, for steep and vertical faults. A
         centroid and rotation (rows: strike, down-dip, normal), as from
         ``seis.frame``, fixes the plane.
+    zmax : float, optional
+        Level no node is lifted above (e.g. 0 for a half-space): nodes
+        that interpolation puts higher are moved down onto it.
     """
 
     name: str
@@ -46,6 +49,7 @@ class PointCloudFault:
     boundary_step: Optional[float] = None
     boundary: Optional[object] = None
     frame: object = "xy"
+    zmax: Optional[float] = None
 
     def __post_init__(self):
         self.points = _load_points(self.points)
