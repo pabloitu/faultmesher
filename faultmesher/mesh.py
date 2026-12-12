@@ -77,6 +77,83 @@ class SurfaceMesh:
             return []
         return np.unique(self.tags).tolist()
 
+    # quality
+
+    def angles(self):
+        """Interior angles of each triangle in degrees, shape (n_cells, 3)."""
+        p = self.xyz[self.ien]
+        out = np.empty((self.n_cells, 3))
+        for k in range(3):
+            a, b = p[:, (k + 1) % 3] - p[:, k], p[:, (k + 2) % 3] - p[:, k]
+            c = (a * b).sum(1) / (np.linalg.norm(a, axis=1) * np.linalg.norm(b, axis=1))
+            out[:, k] = np.degrees(np.arccos(np.clip(c, -1, 1)))
+        return out
+
+    def aspect(self):
+        """Longest edge over the height on it, scaled so an equilateral triangle is 1."""
+        e = self.edge_lengths().max(1)
+        return e ** 2 / (2 * self.areas()) * np.sqrt(3) / 2
+
+    def gaps(self):
+        """Distance from each triangle to the nearest triangle of another fault, over its own size.
+
+        Triangles of different faults that share a node (conformed or
+        welded junctions) count as touching and are skipped: BEM codes
+        treat those as adjacent pairs. Distances are centroid-to-centroid,
+        so values below ~1 mean the other fault is within about one
+        element. inf where there is no other fault.
+        """
+        from scipy.spatial import cKDTree
+        out = np.full(self.n_cells, np.inf)
+        if self.tags is None:
+            return out
+        c, h = self.centroids(), np.sqrt(2 * self.areas())
+        names = np.unique(self.tags)
+        for nm in names:
+            me, ot = self.tags == nm, self.tags != nm
+            if not ot.any():
+                continue
+            tree = cKDTree(c[ot])
+            shared = np.zeros(self.n_points, bool)
+            shared[self.ien[ot].ravel()] = True
+            free = me & ~shared[self.ien].any(1)
+            d, _ = tree.query(c[free])
+            out[free] = d / h[free]
+        return out
+
+    def quality(self):
+        """Per-fault element quality, the quantities that drive near-singular quadrature cost.
+
+        Returns
+        -------
+        dict
+            fault name -> n, min_angle (deg), small (fraction of triangles
+            with an angle < 20 deg), aspect_max, aspect_p95, grading (max
+            size ratio between edge neighbours), gap_min (``gaps``).
+        """
+        ang, asp, gap = self.angles().min(1), self.aspect(), self.gaps()
+        h = np.sqrt(2 * self.areas())
+        e = np.r_[self.ien[:, [0, 1]], self.ien[:, [1, 2]], self.ien[:, [2, 0]]]
+        e = np.sort(e, axis=1)
+        cell = np.tile(np.arange(self.n_cells), 3)
+        o = np.lexsort(e.T[::-1])
+        e, cell = e[o], cell[o]
+        same = (e[1:] == e[:-1]).all(1)
+        a, b = cell[:-1][same], cell[1:][same]
+        r = np.maximum(h[a] / h[b], h[b] / h[a])
+        grade = np.ones(self.n_cells)
+        np.maximum.at(grade, a, r)
+        np.maximum.at(grade, b, r)
+        tags = self.tags if self.tags is not None else np.full(self.n_cells, "")
+        out = {}
+        for nm in np.unique(tags):
+            m = tags == nm
+            out[str(nm)] = {'n': int(m.sum()), 'min_angle': float(ang[m].min()),
+                            'small': float((ang[m] < 20).mean()), 'aspect_max': float(asp[m].max()),
+                            'aspect_p95': float(np.percentile(asp[m], 95)), 'grading': float(grade[m].max()),
+                            'gap_min': float(gap[m].min())}
+        return out
+
     # winding
 
     def fix_winding(self, reference=(1, 1, 1), dry_run=False):

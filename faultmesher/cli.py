@@ -37,6 +37,10 @@ def main(argv=None):
                      help="share nodes along fault intersections, also at depth")
     run.add_argument("--tip-tol", type=float, default=None,
                      help="with --conform, make tips within this distance of a fault end on it")
+    run.add_argument("--proximity", type=float, default=None,
+                     help="element size at most this times the distance to the nearest other fault")
+    run.add_argument("--min-size", type=float, default=None, help="floor for --proximity (default cl/10)")
+    run.add_argument("--report", action="store_true", help="print per-fault element quality")
     run.add_argument("--no-optimize", action="store_true",
                      help="skip the Netgen optimizer pass")
     run.add_argument("-q", "--quiet", action="store_true",
@@ -81,8 +85,16 @@ def run_cmd(args):
         optimize=not args.no_optimize,
         intersections="conform" if args.conform else "none" if args.no_weld else "weld",
         tip_tol=args.tip_tol,
+        proximity=args.proximity,
+        min_size=args.min_size,
     )
     surf.write(out_path)
+    if args.report:
+        print(f"  {'fault':20s}{'tris':>7s}{'min ang':>8s}{'<20deg':>8s}{'asp p95':>8s}{'asp max':>8s}"
+              f"{'grading':>8s}{'gap min':>8s}")
+        for nm, q in surf.quality().items():
+            print(f"  {nm[:20]:20s}{q['n']:7d}{q['min_angle']:8.1f}{q['small']:8.1%}{q['aspect_p95']:8.2f}"
+                  f"{q['aspect_max']:8.1f}{q['grading']:8.2f}{q['gap_min']:8.2f}")
 
     if not args.quiet:
         print(f"  wrote {out_path}: {surf.n_cells} tris, {surf.n_points} pts")

@@ -22,7 +22,8 @@ TRIANGLE_TYPE = 2
 
 def mesh_surface(sys, algorithm=DEFAULT_ALGORITHM, optimize=True,
                  verbose=False, intersections=DEFAULT_INTERSECTIONS,
-                 merge_tolerance=None, write_msh=None, tip_tol=None):
+                 merge_tolerance=None, write_msh=None, tip_tol=None,
+                 proximity=None, min_size=None):
     """Mesh a FaultSystem with gmsh's OCC kernel.
 
     Each fault is meshed as an independent ruled surface (top edge from
@@ -62,6 +63,16 @@ def mesh_surface(sys, algorithm=DEFAULT_ALGORITHM, optimize=True,
         turns near junctions (tips or buried tops a few tens of metres
         off, worse at depth for non-vertical faults) into clean ones
         instead of slivers.
+    proximity : float, optional
+        Size elements by distance: on each trace fault the element size is
+        at most ``proximity`` times the distance to the nearest other trace
+        fault, and for buried tops to the free surface z = 0. This keeps
+        nearby faults at a few elements apart, which near-singular
+        quadrature and expansion (QBX) schemes need, and grades the size
+        smoothly toward junctions. Gridded and point-cloud faults are
+        lifted after meshing, so they are left out.
+    min_size : float, optional
+        Floor of the proximity size. Defaults to cl / 10.
 
     Returns
     -------
@@ -127,6 +138,9 @@ def mesh_surface(sys, algorithm=DEFAULT_ALGORITHM, optimize=True,
         else:
             for pt, cl in point_size.items():
                 gmsh.model.mesh.setSize([(0, pt)], cl)
+        if proximity:
+            _proximity_field(gmsh, surf_tags_by_name, faults, z_lifters, sys.cl, proximity,
+                             min_size if min_size is not None else sys.cl / 10)
         for i, (name, tags) in enumerate(surf_tags_by_name):
             phys = gmsh.model.addPhysicalGroup(2, tags, tag=i + 1)
             gmsh.model.setPhysicalName(2, phys, name)
@@ -306,6 +320,39 @@ def _fragment(gmsh, tags_by_name, lifted):
                                  f"conforming meshes need them disjoint or only touching")
             seen[t] = n
     return [(n, new.get(n, ts)) for n, ts in tags_by_name]
+
+
+def _proximity_field(gmsh, tags_by_name, faults, lifted, cl, c, hmin):
+    """Background size field: c * distance to other faults (and z = 0 for buried tops)."""
+    fld = gmsh.model.mesh.field
+    by = {f.name: f for f in faults}
+    rigid = [(n, t) for n, t in tags_by_name if n not in lifted]
+    per = []
+    for name, tags in rigid:
+        other = [t for n, ts in rigid if n != name for t in ts]
+        terms = []
+        if other:
+            d = fld.add("Distance")
+            fld.setNumbers(d, "SurfacesList", other)
+            fld.setNumber(d, "Sampling", 100)
+            terms.append(f"F{d}")
+        f = by.get(name)
+        if f is not None and getattr(f, "top_depth", 0.0) < 0:
+            terms.append("Abs(z)")
+        if not terms:
+            continue
+        dist = terms[0] if len(terms) == 1 else f"Min({terms[0]}, {terms[1]})"
+        m = fld.add("MathEval")
+        fld.setString(m, "F", f"Max({hmin}, Min({cl}, {c} * {dist}))")
+        r = fld.add("Restrict")
+        fld.setNumber(r, "InField", m)
+        fld.setNumbers(r, "SurfacesList", tags)
+        fld.setNumber(r, "IncludeBoundary", 1)
+        per.append(r)
+    if per:
+        mn = fld.add("Min")
+        fld.setNumbers(mn, "FieldsList", per)
+        fld.setAsBackgroundMesh(mn)
 
 
 def _add_any_fault(gmsh, fault, cl, point_size):
