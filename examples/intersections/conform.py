@@ -1,6 +1,6 @@
 """Faults that cross and meet, meshed independently and conformed.
 
-A rift-like network: two crossing normal faults, a transfer fault that
+A rift-like network: two normal faults crossing in an X, a transfer fault that
 ends on one of them (T), and a splay leaving the other (Y). With
 ``intersections="none"`` each fault is meshed on its own and the
 surfaces pierce each other. ``"conform"`` cuts the faults against each
@@ -18,7 +18,7 @@ from faultmesher import Fault, FaultSystem  # noqa: E402
 
 x = np.linspace(0, 30000, 12)
 faults = [Fault("east", np.c_[x, 1500 * np.sin(np.pi * x / 30000)], 0, -10000, 60),
-          Fault("west", np.c_[x, 8000 - 0.25 * x][::-1], 0, -10000, 55),
+          Fault("west", np.c_[x, -6000 + 0.4 * x], 0, -10000, 50, curve_type="polyline"),
           Fault("transfer", np.array([[15000, -7000], [15500, 3000]]), 0, -8000, 80, curve_type="polyline"),
           Fault("splay", np.array([[22000, 2400], [30000, 6500], [36000, 7000]]), 0, -6000, 70)]
 

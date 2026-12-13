@@ -138,15 +138,19 @@ def draw(p, pn, zscale):
 
 
 def junctions(m):
-    """Nodes shared by two or more faults, as a pyvista point set for ``extra``."""
+    """Edges shared by two or more faults (the conformed intersection lines), as pyvista lines for ``extra``."""
     import pyvista as pv
-    n = np.zeros(m.n_points, int)
-    for f in m.fault_names:
-        n[np.unique(m.ien[m.tags == f])] += 1
-    return pv.PolyData(m.xyz[n > 1] if (n > 1).any() else np.zeros((1, 3)))
+    e = np.r_[m.ien[:, [0, 1]], m.ien[:, [1, 2]], m.ien[:, [2, 0]]]
+    e = np.c_[np.sort(e, axis=1), np.tile(np.unique(m.tags, return_inverse=True)[1], 3)]
+    e = np.unique(e, axis=0)
+    k, c = np.unique(e[:, :2], axis=0, return_counts=True)
+    k = k[c > 1]
+    if not len(k):
+        return pv.PolyData(np.zeros((1, 3)))
+    return pv.PolyData(m.xyz, lines=np.c_[np.full(len(k), 2), k].ravel())
 
 
-RED = {"color": "#d62728", "point_size": 7, "render_points_as_spheres": True}
+RED = {"color": "#d62728", "line_width": 5, "render_lines_as_tubes": True}
 
 
 def web(panels, name, zscale):
@@ -218,9 +222,14 @@ def web(panels, name, zscale):
             if obj.n_cells and obj.extract_surface().n_faces_strict:
                 items.append(surf(obj, kw.get("color", "#333333")))
             elif obj.n_lines:
-                for k in range(obj.n_cells):
-                    items.append({"kind": "line", "pos": b64(obj.get_cell(k).points, "<f4"),
+                ln = obj.lines.reshape(-1, 3)[:, 1:] if np.all(obj.lines[::3] == 2) else None
+                if ln is not None and len(ln) > 50:
+                    items.append({"kind": "segs", "pos": b64(obj.points[ln.ravel()], "<f4"),
                                   "rgb": rgb(kw.get("color", "#333333"))})
+                else:
+                    for k in range(obj.n_cells):
+                        items.append({"kind": "line", "pos": b64(obj.get_cell(k).points, "<f4"),
+                                      "rgb": rgb(kw.get("color", "#333333"))})
             else:
                 items.append({"kind": "points", "pos": b64(obj.points, "<f4"),
                               "col": b64(np.tile(rgb(kw.get("color", "#d62728")), (obj.n_points, 1)), "u1"),
