@@ -1,0 +1,33 @@
+# cost of one near-singular 1/r^3 element integral, target above the centroid, element area 1
+shape              d/h  adaptive calls  polar-sinh calls  rel diff
+equilateral       1.00            5570               768   3.6e-10
+equilateral       0.20          145010               768   1.3e-07
+equilateral       0.05          434490               768   7.2e-08
+equilateral       0.01          781930               768   3.7e-08
+right isosceles   1.00            6090               768   1.0e-07
+right isosceles   0.20          149970               768   1.8e-06
+right isosceles   0.05          447850               768   1.3e-05
+right isosceles   0.01          838810               768   1.9e-05
+aspect 4          1.00           10090               768   5.4e-10
+aspect 4          0.20          145410               768   3.7e-04
+aspect 4          0.05          504890               768   2.8e-03
+aspect 4          0.01          990810               768   3.9e-03
+aspect 10         1.00           15490               768   1.7e-07
+aspect 10         0.20          195570               768   1.2e-02
+aspect 10         0.05          659450               768   7.5e-02
+aspect 10         0.01         1331410               768   1.0e-01
+aspect 30         1.00           42930               768   7.1e-05
+aspect 30         0.20          369690               768   7.5e-02
+aspect 30         0.05         1219530               768   3.1e-01
+aspect 30         0.01         2590730               768   4.5e-01
+
+# target near an edge midpoint (d/h = 0.05), polar-sinh checked at 16 and 32
+equilateral      adaptive  279770 calls; polar-sinh 16: 2.3e-02 rel err (768 calls)
+right isosceles  adaptive  303090 calls; polar-sinh 16: 1.9e-02 rel err (768 calls)
+aspect 4         adaptive  356770 calls; polar-sinh 16: 6.4e-02 rel err (768 calls)
+aspect 10        adaptive  534330 calls; polar-sinh 16: 9.8e-02 rel err (768 calls)
+aspect 30        adaptive 1202130 calls; polar-sinh 16: 1.4e-01 rel err (768 calls)
+
+# near-field pairs (centroids within 3h) on a 20 x 10 km vertical fault, h = 500 m
+structured grid: {'pairs': 84480, 'distinct up to translation': 118} 1600 tris
+gmsh unstructured: {'pairs': 137250, 'distinct up to translation': 137250} 2064 tris

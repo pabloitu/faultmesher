@@ -1,0 +1,31 @@
+# cylinder fault R=10 km, smooth density; derivative along the normal of the double layer
+
+target d = 1 m, reference 2.527322e-03
+  panels 20x20, 4x4 pts (h_panel 500 m), r = 250 m: p=4: 3.4e-01, p=8: 2.3e+01, p=16: 9.1e+01, p=24: 5.3e+02
+  panels 20x20, 4x4 pts (h_panel 500 m), r = 500 m: p=4: 3.2e-02, p=8: 6.5e-01, p=16: 1.7e+01, p=24: 8.8e+01
+  panels 20x20, 8x8 pts (h_panel 500 m), r = 250 m: p=4: 7.5e-02, p=8: 5.5e+00, p=16: 2.6e+02, p=24: 1.0e+03
+  panels 20x20, 8x8 pts (h_panel 500 m), r = 500 m: p=4: 1.6e-05, p=8: 9.2e-04, p=16: 8.3e-01, p=24: 3.1e+01
+  panels 40x40, 8x8 pts (h_panel 250 m), r = 250 m: p=4: 9.0e-06, p=8: 1.9e-03, p=16: 6.8e-02, p=24: 2.8e+01
+  panels 40x40, 8x8 pts (h_panel 250 m), r = 500 m: p=4: 1.8e-05, p=8: 5.0e-08, p=16: 8.4e-06, p=24: 7.7e-03
+
+target d = 10 m, reference 2.518662e-03
+  panels 20x20, 4x4 pts (h_panel 500 m), r = 250 m: p=4: 1.1e-01, p=8: 1.6e+01, p=16: 2.8e+01, p=24: 2.6e+02
+  panels 20x20, 4x4 pts (h_panel 500 m), r = 500 m: p=4: 2.8e-02, p=8: 5.5e-01, p=16: 1.1e+01, p=24: 6.3e+01
+  panels 20x20, 8x8 pts (h_panel 500 m), r = 250 m: p=4: 4.5e-02, p=8: 3.2e+00, p=16: 1.4e+02, p=24: 4.9e+02
+  panels 20x20, 8x8 pts (h_panel 500 m), r = 500 m: p=4: 1.7e-05, p=8: 6.1e-04, p=16: 5.1e-01, p=24: 1.8e+01
+  panels 40x40, 8x8 pts (h_panel 250 m), r = 250 m: p=4: 4.9e-06, p=8: 9.3e-04, p=16: 3.6e-02, p=24: 9.2e+00
+  panels 40x40, 8x8 pts (h_panel 250 m), r = 500 m: p=4: 1.8e-05, p=8: 3.3e-08, p=16: 9.8e-06, p=24: 3.9e-03
+
+target d = 100 m, reference 2.433501e-03
+  panels 20x20, 4x4 pts (h_panel 500 m), r = 250 m: p=4: 1.0e-01, p=8: 9.5e-02, p=16: 1.7e+00, p=24: 1.5e+00
+  panels 20x20, 4x4 pts (h_panel 500 m), r = 500 m: p=4: 6.3e-03, p=8: 9.0e-02, p=16: 1.3e-01, p=24: 1.5e+00
+  panels 20x20, 8x8 pts (h_panel 500 m), r = 250 m: p=4: 4.2e-04, p=8: 2.0e-02, p=16: 4.6e-01, p=24: 9.2e-01
+  panels 20x20, 8x8 pts (h_panel 500 m), r = 500 m: p=4: 1.8e-05, p=8: 1.1e-05, p=16: 5.6e-03, p=24: 1.2e-01
+  panels 40x40, 8x8 pts (h_panel 250 m), r = 250 m: p=4: 1.2e-06, p=8: 3.5e-07, p=16: 1.5e-04, p=24: 5.5e-04
+  panels 40x40, 8x8 pts (h_panel 250 m), r = 500 m: p=4: 1.8e-05, p=8: 7.5e-10, p=16: 3.3e-07, p=24: 7.9e-07
+
+# a second, parallel fault at distance delta in front of the target (centre side); the expansion fails once it enters the centre ball
+  delta =  2000 m, r = 250 m: p=8: 6.8e-04, p=16: 2.6e-02, p=24: 6.7e+00
+  delta =   600 m, r = 250 m: p=8: 5.4e-04, p=16: 2.1e-02, p=24: 5.3e+00
+  delta =   300 m, r = 250 m: p=8: 1.7e+06, p=16: 2.9e+12, p=24: 2.1e+18
+  delta =   150 m, r = 250 m: p=8: 4.3e+03, p=16: 2.0e+07, p=24: 5.3e+10

@@ -18,3 +18,7 @@ examples/contours/contours.csv
 examples/yaml/*.vtu
 examples/gallery/out/
 examples/gallery/data/
+studies/**/*.gif
+studies/**/*.vtu
+studies/**/*.npz
+studies/**/*.vtp

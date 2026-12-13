@@ -1,4 +1,4 @@
-cl: 15000
+cl: 12000
 
 faults:
   - name: slab
@@ -9,7 +9,7 @@ faults:
     bbox: [[-79, -68], [-48, -37]]
     max_depth: -50000
     depth_units: km
-    boundary_step: 15000
+    boundary_step: 12000
     boundary_smooth: 1
     depth_smooth_km: 3
     extend_to_surface: true
