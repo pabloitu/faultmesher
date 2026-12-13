@@ -43,5 +43,6 @@ mesh = sys_.build_surface_mesh(intersections="none")
 mesh.write(str(out("salar_grande.vtu")))
 print(f"{mesh.n_cells} triangles on {len(mesh.fault_names)} faults")
 near = np.linalg.norm(xyz[:, :2] - mesh.xyz[:, :2].mean(0), axis=1) < 12000
-show({"mesh": mesh, "points": (xyz[near], labels[near]), "title": f"{len(fits)} faults from {np.sum(labels >= 0)} events"},
+show({"mesh": mesh, "points": (xyz[near], labels[near]),
+      "title": f"{len(fits)} faults from {np.sum(labels >= 0)} events"},
      view=(-1.0, -0.3, 0.35))

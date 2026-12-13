@@ -44,11 +44,11 @@ def mesh_surface(sys, algorithm=DEFAULT_ALGORITHM, optimize=True,
     intersections : {"weld", "conform", "none"}
         "weld" calls merge_meshes after generation to fuse near-duplicate
         vertices within `merge_tolerance` of each other. "conform"
-        fragments the trace faults against each other before meshing, so
+        fragments the faults against each other before meshing, so
         faults that cross or meet, at the surface or at depth, share
         nodes and edges along the intersection line; gridded and point-cloud
-        faults are left out of it and then welded. "none" leaves the meshes
-        independent.
+        faults enter as fitted B-spline surfaces (``_solidify``). "none"
+        leaves the meshes independent.
     merge_tolerance : float, optional
         Distance threshold for "weld". Defaults to 0.1 * sys.cl.
     write_msh : str, optional
@@ -122,7 +122,8 @@ def mesh_surface(sys, algorithm=DEFAULT_ALGORITHM, optimize=True,
             for i, (name, tags) in enumerate(surf_tags_by_name):
                 if name in z_lifters:
                     solid[name] = z_lifters.pop(name)
-                    surf_tags_by_name[i] = (name, _solidify(gmsh, tags, solid[name], sys.cl))
+                    f = next(f for f in faults if f.name == name)
+                    surf_tags_by_name[i] = (name, _solidify(gmsh, tags, solid[name], sys.cl, f))
             surf_tags_by_name = _fragment(gmsh, surf_tags_by_name, z_lifters)
             if tips:
                 surf_tags_by_name = _drop_overshoot(gmsh, surf_tags_by_name, tips, sys.cl, tip_tol)
@@ -164,19 +165,12 @@ def mesh_surface(sys, algorithm=DEFAULT_ALGORITHM, optimize=True,
     finally:
         gmsh.finalize()
 
-    frames = {f.name: getattr(f, "frame", "xy") for f in faults}
-    for name, lifter in solid.items():
-        ids = np.unique(surf.ien[surf.tag_mask(name)].ravel())
-        fr = frames[name]
-        if isinstance(fr, str):
-            v = lifter(surf.xyz[ids])
-            if v.ndim == 2:
-                surf.xyz[ids] = v
-            else:
-                surf.xyz[ids, 2] = v
-        else:
-            uv = (surf.xyz[ids] - fr[0]) @ fr[1][:2].T
-            surf.xyz[ids] = lifter(np.c_[uv, np.zeros(len(uv))])
+    for name in solid:
+        zmax = getattr(next(f for f in faults if f.name == name), "zmax", None)
+        if zmax is not None:
+            m = surf.tag_mask(name)
+            ids = np.setdiff1d(surf.ien[m].ravel(), surf.ien[~m].ravel())
+            surf.xyz[ids, 2] = np.minimum(surf.xyz[ids, 2], zmax)
 
     for name, lifter in z_lifters.items():
         mask = surf.tag_mask(name)
@@ -195,6 +189,8 @@ def mesh_surface(sys, algorithm=DEFAULT_ALGORITHM, optimize=True,
         tol = merge_tolerance if merge_tolerance is not None else min(
             0.1 * sys.cl, 0.25 * float(np.percentile(surf.edge_lengths(), 1)))
         surf.merge_meshes(tolerance=tol)
+    elif intersections == "conform" and solid:
+        surf.merge_meshes(tolerance=1e-4 * sys.cl)
 
     if check:
         bad = {k: v for k, v in surf.check(conformed=intersections == "conform").items() if v}
@@ -328,51 +324,86 @@ def _drop_overshoot(gmsh, tags_by_name, tips, cl, tol):
     return out
 
 
-def _solidify(gmsh, tags, lifter, cl):
-    """Replace flat placeholder faces by the 3D surfaces their lifter describes.
+def _solidify(gmsh, tags, lifter, cl, fault):
+    """Replace flat placeholder faces by smooth 3D surfaces that OCC can cut.
 
     Gridded and point-cloud faults are built flat and lifted after meshing,
     which keeps them out of OCC's boolean operations. For "conform" each
-    flat face is rebuilt as a filled OCC surface: its outline is lifted
-    and closed by four splines, and the surface is forced through lifted
-    interior points (``cl`` apart, at most about 150 of them), so it can be
-    cut by other faults. The
-    filled surface only approximates the lifted one, so after meshing the
-    nodes are lifted again onto the exact surface (along the frame normal,
-    or vertically in map view).
+    flat face is rebuilt as a B-spline surface (``spline.fit_points``)
+    trimmed by the face's outline in parameter space: fitted to the cloud
+    itself for point-cloud faults, and to the lifted face sampled ``cl / 2``
+    apart for gridded ones. About one control point per ``3 cl``: denser
+    nets make OCC miss parts of the intersection curves. The surface is cut
+    at the highest and lowest data level; in a plane frame the outline
+    points that sit at those levels are first pushed ``cl`` past them down
+    dip, so a flat top or bottom (z = 0, or a fit's ``zmin``) comes out
+    exactly flat and level with trace faults that start there. Mesh nodes stay on this surface, so
+    crossing faults share them exactly; it differs from the lifted surface
+    by the fit error.
     """
+    from shapely import Polygon, contains_xy
+    from faultmesher.spline import fit_points
     occ = gmsh.model.occ
     occ.synchronize()
+    fr = getattr(fault, "frame", "xy")
+    frame = "xy" if isinstance(fr, str) else fr
     out = []
     for t in tags:
         loop = []
         for _, c in gmsh.model.getBoundary([(2, t)], oriented=True):
             a, b = [p for _, p in gmsh.model.getBoundary([(1, abs(c))], oriented=False)]
             loop.append(b if c < 0 else a)
-        xy = np.array([gmsh.model.getValue(0, p, []) for p in loop])
+        xy = np.array([gmsh.model.getValue(0, p, []) for p in loop])[:, :2]
         lo, hi = xy.min(axis=0), xy.max(axis=0)
-        h = max(cl, np.sqrt(np.prod(hi[:2] - lo[:2]) / 150))
-        gx, gy = np.meshgrid(np.arange(lo[0] + h / 2, hi[0], h), np.arange(lo[1] + h / 2, hi[1], h))
-        g = np.c_[gx.ravel(), gy.ravel(), np.zeros(gx.size)]
-        from shapely import Polygon, contains_xy
-        g = g[contains_xy(Polygon(xy[:, :2]).buffer(-0.5 * h), g[:, 0], g[:, 1])] if len(g) else g
-
-        def lift(p):
-            v = lifter(p)
-            return v if v.ndim == 2 else np.c_[p[:, :2], v]
-
-        bd, inner = lift(xy), lift(g) if len(g) else np.zeros((0, 3))
-        keep = np.r_[True, np.linalg.norm(np.diff(bd, axis=0), axis=1) > 1e-6 * cl]
-        bd = bd[keep]
-        if np.linalg.norm(bd[-1] - bd[0]) <= 1e-6 * cl:
-            bd = bd[:-1]
+        if hasattr(fault, "points"):
+            pts = fault.points
+        else:
+            h = max(cl / 2, np.sqrt(np.prod(hi - lo) / 20000))
+            gx, gy = np.meshgrid(np.arange(lo[0], hi[0] + h, h), np.arange(lo[1], hi[1] + h, h))
+            g = np.c_[gx.ravel(), gy.ravel()]
+            g = np.r_[xy, g[contains_xy(Polygon(xy), g[:, 0], g[:, 1])]]
+            v = lifter(np.c_[g, np.zeros(len(g))])
+            pts = v if v.ndim == 2 else np.c_[g, v]
+        zt, zb = pts[:, 2].max(), pts[:, 2].min()
+        bnd = xy
+        if not isinstance(fr, str):
+            from scipy.spatial import cKDTree
+            q = (pts - fr[0]) @ fr[1].T
+            z = pts[cKDTree(q[:, :2]).query(xy)[1], 2]
+            tol = 1e-3 * cl
+            up = np.sign(fr[1][1, 2]) * cl
+            bnd = xy + np.c_[np.zeros(len(xy)), up * (z >= zt - tol) - up * (z <= zb + tol)]
+        lo, hi = bnd.min(axis=0), bnd.max(axis=0)
+        n = np.clip(np.round((hi - lo) / (3 * cl)).astype(int) + 3, 6, 30)
+        srf = fit_points(pts, n_ctrl=tuple(n), frame=frame, boundary=bnd, smooth=1e-5, name=fault.name)
         occ.remove([(2, t)], recursive=True)
-        pts = [occ.addPoint(*q) for q in bd]
-        k = np.linspace(0, len(pts), 5).astype(int)
-        curves = [occ.addSpline(pts[k[j]:k[j + 1] + 1] if j < 3 else pts[k[3]:] + [pts[0]]) for j in range(4)]
-        out.append(occ.addSurfaceFilling(occ.addCurveLoop(curves), pointTags=[occ.addPoint(*q) for q in inner],
-                                         maxSegments=20))
+        tag = _add_bspline(occ, srf)
+        e = srf.P.reshape(-1, 3)
+        lo3, hi3 = e.min(0) - cl, e.max(0) + cl
+        box = [(3, occ.addBox(lo3[0], lo3[1], z0, *(hi3[:2] - lo3[:2]), dz))
+               for z0, dz in ((zt, max(hi3[2] - zt, cl)), (min(lo3[2], zb - cl), zb - min(lo3[2], zb - cl)))]
+        cut, _ = occ.cut([(2, tag)], box)
+        out += [t for d, t in cut if d == 2]
     return out
+
+
+def _add_bspline(occ, s):
+    """A trimmed B-spline surface in OCC from a ``spline.Surf``."""
+    nu, nv = s.shape
+    pts = [occ.addPoint(*s.P[i, j]) for j in range(nv) for i in range(nu)]
+    ku, mu = np.unique(s.tu, return_counts=True)
+    kv, mv = np.unique(s.tv, return_counts=True)
+    tr = np.clip(s.trim, 0, 1)
+    tr = tr[np.r_[True, np.linalg.norm(np.diff(tr, axis=0), axis=1) > 1e-9]]
+    if np.linalg.norm(tr[-1] - tr[0]) < 1e-9:
+        tr = tr[:-1]
+    tp = [occ.addPoint(u, v, 0) for u, v in tr]
+    wire = occ.addWire([occ.addLine(tp[k], tp[(k + 1) % len(tp)]) for k in range(len(tp))])
+    tag = occ.addBSplineSurface(pts, nu, degreeU=s.p, degreeV=s.q, knotsU=list(ku), knotsV=list(kv),
+                                multiplicitiesU=list(mu), multiplicitiesV=list(mv), wireTags=[wire],
+                                wire3D=False)
+    occ.remove([(0, p) for p in pts + tp])
+    return tag
 
 
 def _fragment(gmsh, tags_by_name, lifted):

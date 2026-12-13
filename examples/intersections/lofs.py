@@ -14,7 +14,8 @@ sys.path.insert(0, str(Path(__file__).parents[1]))
 from common import DATA, RED, cl, junctions, out, show  # noqa: E402
 from faultmesher import FaultSystem, io  # noqa: E402
 
-faults = io.read_table(DATA / "lofs.shp", out_crs="EPSG:32718", columns={"name": "id_seg", "top": "upp_sd", "bottom": "low_sd"})
+cols = {"name": "id_seg", "top": "upp_sd", "bottom": "low_sd"}
+faults = io.read_table(DATA / "lofs.shp", out_crs="EPSG:32718", columns=cols)
 s = FaultSystem(cl=cl(2000))
 for f in faults:
     s.add(f)

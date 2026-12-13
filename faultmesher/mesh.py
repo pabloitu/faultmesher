@@ -339,7 +339,8 @@ class SurfaceMesh:
 
         Useful after meshing two faults that share a trace endpoint: each
         fault produces its own vertex at the shared point, and this welds
-        them. Defaults to 1% of the shortest edge in the mesh.
+        them. Triangles that collapse are dropped. Defaults to 1% of the
+        shortest edge in the mesh.
         """
         if tolerance is None:
             tolerance = 0.01 * self.edge_lengths().min()
@@ -359,6 +360,12 @@ class SurfaceMesh:
 
         self.xyz = self.xyz[keep]
         self.ien = labels[self.ien]
+        i = self.ien
+        ok = (i[:, 0] != i[:, 1]) & (i[:, 1] != i[:, 2]) & (i[:, 2] != i[:, 0])
+        if not ok.all():
+            self.ien = self.ien[ok]
+            if self.tags is not None:
+                self.tags = self.tags[ok]
         faultmesher.log(
             f"merge_meshes: {n_before} -> {len(self.xyz)} vertices "
             f"({n_before - len(self.xyz)} welded, tol={tolerance:.3g})"

@@ -74,7 +74,7 @@ def test_two_fitted_faults_cross():
     m = sys_.build_surface_mesh(intersections="conform")
     p, s = check(m, "A", "B")
     assert p == 0 and s == pytest.approx(10000, rel=0.1)
-    assert m.xyz[:, 2].max() <= 0
+    assert m.xyz[:, 2].max() <= 1e-6
     for f, n in ((fa, "A"), (fb, "B")):
         q = m.xyz[np.unique(m.ien[m.tag_mask(n)])]
         uvw = (q - f.c) @ f.R.T
@@ -94,3 +94,34 @@ def test_gridded_slab_crosses_vertical_fault():
     m = mesh_surface(FaultSystem(cl=30000, faults=[GriddedFault(**slab), tr]), intersections="conform")
     p, s = check(m, "slab", "T")
     assert p == 0 and s > 50000
+
+
+@pytest.mark.parametrize("amp", [800.0, 3000.0])
+def test_bent_cloud_crossed_by_dipping_faults(amp):
+    u, v = np.meshgrid(np.linspace(0, 30000, 61), np.linspace(0, 12000, 25))
+    u, v = u.ravel(), v.ravel()
+    pts = np.c_[amp * np.sin(np.pi * u / 30000) + v / np.tan(np.radians(80)), u, -v]
+    s = FaultSystem(cl=700)
+    s.add(PointCloudFault("cloud", pts, frame="plane"))
+    s.add(Fault("north", np.array([[12000, 24000], [-8000, 22000]]), 0, -10000, 65, curve_type="polyline"))
+    s.add(Fault("south", np.array([[-9000, 6000], [0, 9000], [11000, 7000]]), 0, -11000, 70))
+    m = s.build_surface_mesh(intersections="conform")
+    assert len(m.crossings(same_fault=False)) == 0
+    assert min_angle(m.xyz, m.ien) > 8
+    for n in ("north", "south"):
+        assert check(m, "cloud", n)[1] > 9000
+    assert m.xyz[:, 2].max() == pytest.approx(0, abs=1e-6)
+
+
+def test_scattered_cloud_conform_is_fast():
+    import time
+    rng = np.random.default_rng(5)
+    u, v = rng.uniform(0, 30000, 5000), rng.uniform(0, 12000, 5000)
+    pts = np.c_[3000 * np.sin(np.pi * u / 30000) + v / np.tan(np.radians(80)), u, -v]
+    s = FaultSystem(cl=700)
+    s.add(PointCloudFault("cloud", pts, frame="plane"))
+    s.add(Fault("south", np.array([[-9000, 6000], [0, 9000], [11000, 7000]]), 0, -11000, 70))
+    t = time.time()
+    m = s.build_surface_mesh(intersections="conform")
+    assert time.time() - t < 30
+    assert len(m.crossings(same_fault=False)) == 0

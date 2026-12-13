@@ -29,5 +29,6 @@ s.add(f)
 m = s.build_surface_mesh()
 m.write(str(out("contours.vtu")))
 print(f"{len(f.contours)} contours, {m.n_cells} triangles")
-show({"mesh": m, "scalars": "depth", "lines": f.contours, "zoom": 0.95, "title": "slab lofted through 5 depth contours"},
+show({"mesh": m, "scalars": "depth", "lines": f.contours, "zoom": 0.95,
+      "title": "slab lofted through 5 depth contours"},
      zscale=1.5, view=(0.5, -1.0, 0.9))

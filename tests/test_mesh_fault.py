@@ -265,4 +265,4 @@ def test_conform_with_point_cloud_fault():
     surf = mesh_surface(make_system([pc, v, w], cl=250), intersections="conform")
     assert set(surf.fault_names) == {"P", "V", "W"}
     p = surf.xyz[np.unique(surf.ien[surf.tag_mask("P")])]
-    assert np.allclose(p[:, 2], -0.2 * (p[:, 0] - 10000), atol=1e-6)
+    assert np.allclose(p[:, 2], -0.2 * (p[:, 0] - 10000), atol=1e-3)

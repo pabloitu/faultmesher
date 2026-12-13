@@ -180,7 +180,7 @@ imports:
 
 When two faults share a trace endpoint, each gets its own vertex there. The default `intersections="weld"` fuses near-duplicate vertices after meshing so the result is watertight at the junction. `intersections="none"` leaves them alone.
 
-`intersections="conform"` (or `faultmesher run --conform`) goes further for trace faults: it cuts them against each other in gmsh before meshing, so faults that cross or meet, at the surface or at depth, share nodes and edges along the intersection line. Gridded and point-cloud faults are not cut yet; they are welded as before.
+`intersections="conform"` (or `faultmesher run --conform`) goes further for trace faults: it cuts them against each other in gmsh before meshing, so faults that cross or meet, at the surface or at depth, share nodes and edges along the intersection line. Gridded and point-cloud faults (also `seis` fits) take part too: each is rebuilt as a B-spline surface fitted to its points (or raster) and trimmed by its outline, cut against the others, and meshed on that surface, so their nodes sit on the fit (within its error, a few metres on smooth data) and not on the raw interpolation. The fit is cut at the data's highest and lowest level, so a cloud reaching z = 0 stays level with trace faults that start there.
 
 Pieces narrower than `cl` (a crossing just below the top edge, say) are meshed finer so their triangles stay well shaped. A trace tip that misses or overshoots another trace by a few metres would leave a sliver; faultmesher warns, and `sys_.snap_tips(tol)` moves such tips exactly onto the other trace before meshing. Coplanar faults that overlap are rejected.
 

@@ -17,6 +17,7 @@ s.add(GriddedFault("slab", str(DATA / "depth.tif"), "EPSG:4326", "EPSG:32719", b
                    max_depth=-70000, depth_units="km", boundary_smooth=2, depth_smooth_km=5))
 m = s.build_surface_mesh()
 m.write(str(out("slab.vtu")))
-print(f"{m.n_cells} triangles, {m.n_points} nodes, z {m.xyz[:, 2].min() / 1000:.0f} .. {m.xyz[:, 2].max() / 1000:.0f} km")
-show({"mesh": m, "scalars": "depth", "title": "Nazca slab to 70 km, 48-18 S"}, zscale=6, view=(-0.25, -0.5, 1.0), zoom=1.0,
+z = m.xyz[:, 2] / 1000
+print(f"{m.n_cells} triangles, {m.n_points} nodes, z {z.min():.0f} .. {z.max():.0f} km")
+show({"mesh": m, "scalars": "depth", "title": "Nazca slab to 70 km, 48-18 S"}, zscale=6, view=(-0.25, -0.5, 1.0),
      size=(700, 1000))

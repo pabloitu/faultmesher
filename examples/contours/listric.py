@@ -26,6 +26,7 @@ print(f"{len(s.faults)} faults, {m.n_cells} triangles")
 
 g = m.to_pyvista()
 sec = g.slice(normal="x", origin=(20000, 0, 0))
-show({"mesh": m, "scalars": "depth", "view": (0.5, -1.0, 1.2), "title": "three listric faults (75-50-20, 65-40-15, 70-45-25 deg)"},
+show({"mesh": m, "scalars": "depth", "view": (0.5, -1.0, 1.2),
+      "title": "three listric faults (75-50-20, 65-40-15, 70-45-25 deg)"},
      {"mesh": sec, "title": "section at x = 20 km", "view": (1, 0, 0),
       "extra": [(sec, {"color": "black", "line_width": 4})]})
