@@ -111,6 +111,7 @@ def mesh_surface(sys, algorithm=DEFAULT_ALGORITHM, optimize=True,
         point_size = {}
         surf_tags_by_name = []
         z_lifters = {}
+        solid = {}
         for fault in faults:
             tags, lifter = _add_any_fault(gmsh, fault, sys.cl, point_size)
             surf_tags_by_name.append((fault.name, tags))
@@ -118,6 +119,10 @@ def mesh_surface(sys, algorithm=DEFAULT_ALGORITHM, optimize=True,
                 z_lifters[fault.name] = lifter
 
         if intersections == "conform":
+            for i, (name, tags) in enumerate(surf_tags_by_name):
+                if name in z_lifters:
+                    solid[name] = z_lifters.pop(name)
+                    surf_tags_by_name[i] = (name, _solidify(gmsh, tags, solid[name], sys.cl))
             surf_tags_by_name = _fragment(gmsh, surf_tags_by_name, z_lifters)
             if tips:
                 surf_tags_by_name = _drop_overshoot(gmsh, surf_tags_by_name, tips, sys.cl, tip_tol)
@@ -158,6 +163,20 @@ def mesh_surface(sys, algorithm=DEFAULT_ALGORITHM, optimize=True,
         surf = _extract(gmsh)
     finally:
         gmsh.finalize()
+
+    frames = {f.name: getattr(f, "frame", "xy") for f in faults}
+    for name, lifter in solid.items():
+        ids = np.unique(surf.ien[surf.tag_mask(name)].ravel())
+        fr = frames[name]
+        if isinstance(fr, str):
+            v = lifter(surf.xyz[ids])
+            if v.ndim == 2:
+                surf.xyz[ids] = v
+            else:
+                surf.xyz[ids, 2] = v
+        else:
+            uv = (surf.xyz[ids] - fr[0]) @ fr[1][:2].T
+            surf.xyz[ids] = lifter(np.c_[uv, np.zeros(len(uv))])
 
     for name, lifter in z_lifters.items():
         mask = surf.tag_mask(name)
@@ -306,6 +325,53 @@ def _drop_overshoot(gmsh, tags_by_name, tips, cl, tol):
     if miss:
         warnings.warn(f"tip_tol: tips of {sorted(set(miss))} were extended but not cut back; "
                       f"they are longer than drawn", RuntimeWarning, stacklevel=4)
+    return out
+
+
+def _solidify(gmsh, tags, lifter, cl):
+    """Replace flat placeholder faces by the 3D surfaces their lifter describes.
+
+    Gridded and point-cloud faults are built flat and lifted after meshing,
+    which keeps them out of OCC's boolean operations. For "conform" each
+    flat face is rebuilt as a filled OCC surface: its outline is lifted
+    and closed by four splines, and the surface is forced through lifted
+    interior points (``cl`` apart, at most about 150 of them), so it can be
+    cut by other faults. The
+    filled surface only approximates the lifted one, so after meshing the
+    nodes are lifted again onto the exact surface (along the frame normal,
+    or vertically in map view).
+    """
+    occ = gmsh.model.occ
+    occ.synchronize()
+    out = []
+    for t in tags:
+        loop = []
+        for _, c in gmsh.model.getBoundary([(2, t)], oriented=True):
+            a, b = [p for _, p in gmsh.model.getBoundary([(1, abs(c))], oriented=False)]
+            loop.append(b if c < 0 else a)
+        xy = np.array([gmsh.model.getValue(0, p, []) for p in loop])
+        lo, hi = xy.min(axis=0), xy.max(axis=0)
+        h = max(cl, np.sqrt(np.prod(hi[:2] - lo[:2]) / 150))
+        gx, gy = np.meshgrid(np.arange(lo[0] + h / 2, hi[0], h), np.arange(lo[1] + h / 2, hi[1], h))
+        g = np.c_[gx.ravel(), gy.ravel(), np.zeros(gx.size)]
+        from shapely import Polygon, contains_xy
+        g = g[contains_xy(Polygon(xy[:, :2]).buffer(-0.5 * h), g[:, 0], g[:, 1])] if len(g) else g
+
+        def lift(p):
+            v = lifter(p)
+            return v if v.ndim == 2 else np.c_[p[:, :2], v]
+
+        bd, inner = lift(xy), lift(g) if len(g) else np.zeros((0, 3))
+        keep = np.r_[True, np.linalg.norm(np.diff(bd, axis=0), axis=1) > 1e-6 * cl]
+        bd = bd[keep]
+        if np.linalg.norm(bd[-1] - bd[0]) <= 1e-6 * cl:
+            bd = bd[:-1]
+        occ.remove([(2, t)], recursive=True)
+        pts = [occ.addPoint(*q) for q in bd]
+        k = np.linspace(0, len(pts), 5).astype(int)
+        curves = [occ.addSpline(pts[k[j]:k[j + 1] + 1] if j < 3 else pts[k[3]:] + [pts[0]]) for j in range(4)]
+        out.append(occ.addSurfaceFilling(occ.addCurveLoop(curves), pointTags=[occ.addPoint(*q) for q in inner],
+                                         maxSegments=20))
     return out
 
 
