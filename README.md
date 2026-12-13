@@ -116,11 +116,11 @@ mesh = sys_.build_surface_mesh(intersections="none")
 
 On aftershock sequences SURF's density clustering gives blobs (or one cluster for the whole sequence), and a surface fitted to a blob points anywhere. A sequence is usually a few large faults, so `seis.surfaces(xyz, n, tol)` takes their number: it starts from the `n` planes holding the most events within `tol`, then alternates giving each event to the nearest surface and refitting smooth surfaces that can bend and grow along their band of events, and with `link` joins pieces that continue each other. The Ridgecrest example uses 2 faults, Kahramanmaras 5 pieces joined into 4. `seis.planarity` tells whether a cluster constrains its dip at all; `vertical_if` and `min_dip` in `fit` fall back to the vertical plane through its long axis when it does not.
 
-Three examples run the workflow on real catalogues, each with its cropped data in the folder and the source and licence in `run.py`:
+Three examples in `examples/seismicity/` run the workflow on real catalogues, with the cropped data in `examples/seismicity/data/` and the source and licence in each script:
 
-- `example_7_ridgecrest`: Shelly (2020) USGS relocations of the 2019 Ridgecrest sequence.
-- `example_8_kahramanmaras`: Lomax (2023) NLL-SSST-coherence relocations of the 2023 SE Turkey sequence.
-- `example_9_salar_grande`: crustal microseismicity from the Riedel-Hornig et al. Chilean margin catalogue, next to the Salar Grande fault.
+- `ridgecrest.py`: Shelly (2020) USGS relocations of the 2019 Ridgecrest sequence.
+- `kahramanmaras.py`: Lomax (2023) NLL-SSST-coherence relocations of the 2023 SE Turkey sequence.
+- `salar_grande.py`: crustal microseismicity from the Riedel-Hornig et al. Chilean margin catalogue, next to the Salar Grande fault.
 
 ## YAML and CLI
 
@@ -192,6 +192,10 @@ BEM near-singular quadrature gets slower and less accurate on slivers, and when 
 
 `build_surface_mesh(proximity=0.5, min_size=200)` (or `--proximity 0.5 --min-size 200`) caps the element size on each trace fault at 0.5 times its distance to the nearest other trace fault, and to the free surface for buried tops, never below `min_size` (default cl/10). Nearby faults then stay a few elements apart and the size grades smoothly toward junctions, as expansion-based (QBX) and adjacency-based (tectosaur) schemes need. Gridded and point-cloud faults are lifted after meshing and are not included.
 
+## Examples
+
+`examples/` has one folder per feature (trace faults, contours, gridded, point clouds, seismicity, intersections, io, YAML, mesh sizing and checks, splines), each with short scripts that write a mesh and a figure; see `examples/README.md` for the list. `tests/test_examples.py` runs all of them at a coarse element size.
+
 ## Gallery
 
 `examples/gallery/run.py` builds six scenarios from generated input files, checks them and renders them: a rift of listric normal faults with an antithetic and a transfer fault (conformed), a strike-slip system with a restraining bend, splays and a stepover (conformed, `tip_tol`, `proximity`), a megathrust from OpenQuake complex-fault edges with crustal faults from a GeoJSON table (through a YAML file with imports), two faults from 7000 synthetic hypocentres, three remeshed GOCAD TSurf surfaces, and a Slab2 raster. `tests/test_gallery.py` meshes all of them at a coarse size and requires zero defects.
@@ -248,6 +252,6 @@ faultmesher/
 │   ├── gmsh_backend.py     mesh_surface (calls gmsh OCC)
 │   ├── mesh.py             SurfaceMesh container and IO
 │   └── cli.py              the `faultmesher` command
-├── examples/               runnable scripts and YAMLs
+├── examples/               one folder per feature, runnable scripts and YAMLs
 └── tests/                  pytest suite
 ```

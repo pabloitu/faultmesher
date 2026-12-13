@@ -15,7 +15,7 @@ COARSE = {"listric": 4000, "strike_slip": 3000, "subduction": 8000, "seismicity"
 
 @pytest.mark.parametrize("name", sorted(SCENARIOS))
 def test_scenario_meshes_clean(name):
-    if name == "slab" and not os.path.isfile(os.path.join(os.path.dirname(__file__), "..", "examples", "depth.tif")):
+    if name == "slab" and not os.path.isfile(os.path.join(os.path.dirname(__file__), "..", "examples", "data", "depth.tif")):
         pytest.skip("example TIFF not present")
     faultmesher.verbose = False
     s, kw = SCENARIOS[name](cl=COARSE[name])

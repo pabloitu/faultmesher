@@ -313,3 +313,14 @@ def test_cli_run_on_yaml_with_imports(tmp_path):
     cfg.write_text("cl: 4000\ncrs: {in: EPSG:4326, out: EPSG:32719}\nimports:\n  - {file: m.xml}\n")
     assert main(["run", str(cfg), "-q", "--report"]) == 0
     assert (tmp_path / "c.vtu").is_file()
+
+
+def test_read_nrml_kite_fault_source(tmp_path):
+    p = tmp_path / "k.xml"
+    p.write_text('<nrml xmlns="http://openquake.org/xmlns/nrml/0.5" xmlns:gml="http://www.opengis.net/gml">'
+                 '<sourceModel name="m"><kiteFaultSource id="k" name="kite"><kiteSurface>'
+                 '<profile><gml:LineString><gml:posList>-70.0 -33.0 0 -69.98 -33.0 10</gml:posList>'
+                 '</gml:LineString></profile><profile><gml:LineString><gml:posList>-70.0 -32.9 0 -69.98 -32.9 10'
+                 '</gml:posList></gml:LineString></profile></kiteSurface></kiteFaultSource></sourceModel></nrml>')
+    (f,) = io.read_nrml(p, "EPSG:32719")
+    assert isinstance(f, ContourFault) and f.name == "kite" and len(f.contours) == 2

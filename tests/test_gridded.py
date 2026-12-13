@@ -7,7 +7,7 @@ import faultmesher
 from faultmesher import GriddedFault, FaultSystem
 
 
-TIFF = os.path.join(os.path.dirname(__file__), "..", "examples", "depth.tif")
+TIFF = os.path.join(os.path.dirname(__file__), "..", "examples", "data", "depth.tif")
 
 
 @pytest.fixture(autouse=True)
@@ -227,3 +227,15 @@ def test_yaml_gridded_missing_field(tmp_path):
     )
     with pytest.raises(ValueError, match="out_crs"):
         FaultSystem.from_yaml(cfg)
+
+
+def test_extend_to_surface_keeps_winding():
+    if not os.path.isfile(TIFF):
+        pytest.skip("example TIFF not present")
+    s = FaultSystem(cl=20000)
+    s.add(GriddedFault("slab", TIFF, "EPSG:4326", "EPSG:32719", bbox=((-76, -69), (-36, -30)), max_depth=-60000,
+                       depth_units="km", extend_to_surface=True, trench_strike=10, trench_strike_tol=30))
+    m = s.build_surface_mesh()
+    assert m.xyz[:, 2].max() == 0
+    assert m.check()["flipped"] == 0
+    assert m.check_winding()["n_inconsistent"] == 0

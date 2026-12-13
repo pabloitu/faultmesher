@@ -244,7 +244,8 @@ def read_nrml(path, out_crs, in_crs="EPSG:4326", curve_type="polyline"):
     k = 0
     for el in root.iter():
         tag = _local(el.tag)
-        if tag in ("simpleFaultSource", "characteristicFaultSource", "section", "complexFaultSource"):
+        if tag in ("simpleFaultSource", "characteristicFaultSource", "section", "complexFaultSource",
+                   "kiteFaultSource"):
             g = _child(el, "simpleFaultGeometry")
             if g is not None:
                 tr = _poslist(g, 2)

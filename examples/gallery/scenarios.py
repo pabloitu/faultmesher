@@ -151,7 +151,7 @@ def build_tsurf(cl=1000):
 
 def build_slab(cl=15000):
     """Slab2-style depth raster (examples/depth.tif) under a set of crustal faults."""
-    tif = HERE.parent / "depth.tif"
+    tif = HERE.parent / "data" / "depth.tif"
     s = FaultSystem(cl=cl)
     s.add(GriddedFault("slab", str(tif), "EPSG:4326", UTM, bbox=((-76, -68), (-40, -28)), max_depth=-60000,
                        depth_units="km", boundary_smooth=2, depth_smooth_km=10))

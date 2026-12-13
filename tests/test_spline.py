@@ -8,7 +8,7 @@ import faultmesher
 from faultmesher import Fault, FaultSystem, GriddedFault, PointCloudFault, spline
 from faultmesher.cli import main
 
-TIFF = os.path.join(os.path.dirname(__file__), "..", "examples", "depth.tif")
+TIFF = os.path.join(os.path.dirname(__file__), "..", "examples", "data", "depth.tif")
 TRACE = np.array([[0, 0], [3000, 500], [6000, 0], [9000, 1000]], float)
 
 

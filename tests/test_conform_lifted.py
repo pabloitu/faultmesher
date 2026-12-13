@@ -13,7 +13,7 @@ import faultmesher
 from faultmesher import Fault, FaultSystem, GriddedFault, PointCloudFault, mesh_surface, seis
 from test_conform import edges, min_angle, pierce
 
-TIFF = os.path.join(os.path.dirname(__file__), "..", "examples", "depth.tif")
+TIFF = os.path.join(os.path.dirname(__file__), "..", "examples", "data", "depth.tif")
 
 
 @pytest.fixture(autouse=True)

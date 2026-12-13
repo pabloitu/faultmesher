@@ -1,0 +1,21 @@
+# every inline fault kind in one scene, in UTM metres
+version: 1
+cl: 800
+faults:
+  - name: strike_slip
+    trace: [[0, -5000], [2000, 8000], [1000, 20000], [3000, 35000]]
+    top_depth: 0
+    bottom_depth: -12000
+    dip: 85
+  - kind: listric
+    name: detachment
+    trace: [[22000, 40000], [16000, 20000], [20000, -2000]]
+    depths: [0, -5000, -12000]
+    dips: [70, 45, 20]
+  - kind: contours
+    name: ramp
+    contours: ramp_contours.csv
+  - kind: pointcloud
+    name: swarm
+    points: swarm.csv
+    frame: plane

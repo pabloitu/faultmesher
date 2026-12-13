@@ -1,0 +1,7 @@
+# the LOFS shapefile through imports, projected from lon/lat
+version: 1
+cl: 4000
+crs: {in: EPSG:4326, out: EPSG:32718}
+imports:
+  - file: ../data/lofs.shp
+    columns: {name: id_seg, top: upp_sd, bottom: low_sd}

@@ -648,11 +648,12 @@ def _extend_to_surface(surf, fault):
     import faultmesher
 
     mask = surf.tag_mask(fault.name)
-    counts = Counter()
+    counts, directed = Counter(), {}
     for tri in surf.ien[mask]:
         for a, b in ((tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])):
             counts[(min(a, b), max(a, b))] += 1
-    boundary = np.array([e for e, c in counts.items() if c == 1])
+            directed[(min(a, b), max(a, b))] = (a, b)
+    boundary = np.array([directed[e] for e, c in counts.items() if c == 1])
     if len(boundary) == 0:
         faultmesher.log(
             f"extend_to_surface: fault {fault.name!r} has no boundary edges"
@@ -683,8 +684,8 @@ def _extend_to_surface(surf, fault):
                 top_of[v] = next_idx
                 next_idx += 1
         ta, tb = top_of[a], top_of[b]
-        new_tris.append([a, b, tb])
-        new_tris.append([a, tb, ta])
+        new_tris.append([b, a, ta])
+        new_tris.append([b, ta, tb])
 
     surf.xyz = np.vstack([surf.xyz, np.asarray(new_xyz, dtype=float)])
     surf.ien = np.vstack([surf.ien, np.asarray(new_tris, dtype=surf.ien.dtype)])
