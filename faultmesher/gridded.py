@@ -140,19 +140,20 @@ def read_raster(fault):
 
 
 def extract_boundary(mask, lons, lats):
-    """Walk the outer boundary of a valid-pixel mask; return (N, 2) lon/lat."""
-    from skimage.measure import find_contours
-    padded = np.pad(mask, 1, constant_values=False)
-    contours = find_contours(padded.astype(float), level=0.5)
-    if not contours:
+    """Outer boundary of the largest valid-pixel region; returns (N, 2) lon/lat.
+
+    The outline follows pixel edges (rasterio's polygonize), so it encloses
+    every valid pixel centre.
+    """
+    from rasterio.features import shapes
+    from rasterio.transform import Affine
+    if not mask.any():
         raise ValueError("no valid region in mask")
-    c = max(contours, key=len) - 1.0
-    lon0, dlon = float(lons[0]), float(lons[1] - lons[0])
-    lat0, dlat = float(lats[0]), float(lats[1] - lats[0])
-    poly = np.column_stack([
-        lon0 + c[:, 1] * dlon,
-        lat0 + c[:, 0] * dlat,
-    ])
+    dlon, dlat = float(lons[1] - lons[0]), float(lats[1] - lats[0])
+    t = Affine(dlon, 0, float(lons[0]) - dlon / 2, 0, dlat, float(lats[0]) - dlat / 2)
+    rings = [np.asarray(g["coordinates"][0], float) for g, v in
+             shapes(mask.astype(np.uint8), mask=mask, transform=t) if v == 1]
+    poly = max(rings, key=lambda r: abs(np.dot(r[:-1, 0], r[1:, 1]) - np.dot(r[1:, 0], r[:-1, 1])))
     if len(poly) > 2 and np.allclose(poly[0], poly[-1]):
         poly = poly[:-1]
     return poly

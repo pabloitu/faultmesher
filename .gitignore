@@ -6,3 +6,5 @@ __pycache__/
 .idea/
 examples/example_[789]*/earthquakes.vtp
 examples/example_[789]*/faults.vtu
+examples/gallery/out/
+examples/gallery/data/

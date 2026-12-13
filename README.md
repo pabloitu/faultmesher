@@ -2,7 +2,9 @@
 
 Surface meshing of faults for boundary-element models.
 
-Faults are described by a 2D trace, a depth range, and a dip; faultmesher hands the geometry to gmsh and gives back a triangle mesh you can write to disk or feed into a BEM solver. Slab surfaces from gridded depth rasters (Slab2.0, SURF output, DEMs) are supported through a separate fault type.
+Faults come as a map trace with a depth range and dip, as depth contours or cross-sections, as depth rasters (Slab2), as point clouds or seismicity, or as triangulated surfaces. faultmesher reads them, also straight from shapefiles, GeoJSON, GeoPackage, OpenQuake NRML and GOCAD TSurf, hands the geometry to gmsh, and gives back a checked triangle mesh you can write to disk or feed into a BEM solver.
+
+![gallery](examples/gallery/img/gallery.png)
 
 ## Install
 
@@ -10,7 +12,7 @@ Faults are described by a 2D trace, a depth range, and a dip; faultmesher hands 
 pip install -e .
 ```
 
-Python 3.10+. Pulls in numpy, scipy, gmsh, meshio, pyvista, pyyaml, rasterio, pyproj, shapely, and scikit-image.
+Python 3.10+. Pulls in numpy, scipy, gmsh, meshio, pyvista, pyyaml, rasterio, pyproj and shapely. Extras: `[seis]` (scikit-learn, for faults from seismicity), `[io]` (pyshp, for shapefiles), `[all]`.
 
 ## A small example
 
@@ -38,6 +40,39 @@ Open `fault.vtu` in ParaView.
 The fault dips to the right of the trace walked in the order given (right-hand rule on strike). Reverse the trace to flip the dip side.
 
 For curved or bent traces, use `curve_type="spline"` (the default) for a smooth surface or `curve_type="polyline"` for a faceted one. Splines through unevenly-spaced control points can overshoot; passing `spline_resample=200` (or similar) densifies the trace first and keeps the result close to the polyline you drew.
+
+## Contours, edges, cross-sections and listric faults
+
+`ContourFault` lofts a smooth surface through a stack of 3D curves: depth contours of a fault or slab, the top, intermediate and bottom edges of an OpenQuake complex fault, or down-dip cross-sections. The curves are sorted across the stack and drawn in one direction first, so one curve given backwards cannot twist the surface. On a synthetic listric fault, 5 contours reproduce the surface within 9 m and 9 contours within 0.1 m.
+
+```python
+from faultmesher.contour import ContourFault
+
+slab = ContourFault("slab", [c0, c1, c2, c3])            # (n_i, 3) arrays, or a file with id, x, y, z columns
+det = ContourFault.from_trace("detachment", trace, depths=[0, -4000, -12000], dips=[70, 45, 20])
+```
+
+`from_trace` sweeps a map trace down with dip varying with depth (listric or kinked faults), offsetting each vertex along the trace's own normal. Contour faults are real OCC surfaces, so `conform`, `tip_tol` and `proximity` work on them like on trace faults.
+
+## Reading fault databases
+
+`faultmesher.io` turns distributed fault models into faults:
+
+```python
+from faultmesher import io
+
+faults = io.read_table("gem_active_faults.shp", out_crs="EPSG:32719")   # also .geojson, .gpkg
+faults = io.read_nrml("source_model.xml", "EPSG:32719")                  # simple, complex and kite faults
+faults = io.read_mesh("cfm.ts")                                          # GOCAD TSurf, STL, VTK, OBJ, PLY
+```
+
+- `read_table` maps attribute columns (`name`, `dip`, `dip_dir`, `top`, `bottom`) from common spellings (`average_dip`, `usd`/`lsd`, `z_top`/`z_bot`, GEM-style `(60,45,75)` tuples, compass dip directions); pass `columns=` to override. Traces are reversed where needed so that each fault dips toward its `dip_dir`, and multi-part lines become one fault per part.
+- `read_nrml` reads `simpleFaultGeometry` as a trace fault and `complexFaultGeometry` edges and `kiteSurface` profiles as contour faults (NRML depths are km, positive down).
+- `read_mesh` keeps each triangulated surface's vertices as a point cloud, fitted in its own best-fit plane, with the surface's boundary loop as the outline.
+
+## Checks
+
+Inputs are validated with readable errors: non-finite coordinates, repeated vertices (dropped with a warning), self-crossing traces, collinear or near-vertical clouds in map view, traces that look like lon/lat degrees. Every mesh is checked after generation (`check=True`): degenerate triangles, orphan nodes, non-manifold or flipped edges within a fault, self-intersections, and, with `conform`, faults that cross without sharing nodes. Problems come back as one warning; `mesh.check()` gives the counts.
 
 ## Gridded surfaces
 
@@ -123,6 +158,24 @@ faults:
     depth_units: km
 ```
 
+Every fault kind has a YAML form (`trace`, `gridded`, `pointcloud`, `contours`, `listric`), and whole files come in through `imports`. A top-level `crs` projects inline coordinates, and relative paths are taken from the YAML file's folder:
+
+```yaml
+version: 1
+cl: 6000
+crs: {in: EPSG:4326, out: EPSG:32719}
+faults:
+  - {kind: contours, name: slab, contours: slab_contours.csv}
+  - {kind: listric, name: det, trace: [[-71.2, -33.0], [-71.1, -32.6]], depths: [0, -4000, -12000], dips: [70, 45, 20]}
+  - {kind: pointcloud, name: swarm, points: events.csv, frame: plane}
+imports:
+  - {file: crustal.geojson, columns: {dip: average_dip}}
+  - {file: interface.xml}
+  - {file: cfm.ts}
+```
+
+`FaultSystem.to_yaml` writes any system back, geometry inline.
+
 ## Intersections
 
 When two faults share a trace endpoint, each gets its own vertex there. The default `intersections="weld"` fuses near-duplicate vertices after meshing so the result is watertight at the junction. `intersections="none"` leaves them alone.
@@ -138,6 +191,10 @@ Near T-junctions are worse at depth: a tip that stops 100 m short of a neighbour
 BEM near-singular quadrature gets slower and less accurate on slivers, and when a fault comes within an element or two of another fault without sharing nodes with it. `mesh.quality()` (or `faultmesher run --report`) reports, per fault: minimum angle, fraction of triangles with an angle under 20 degrees, aspect ratio (1 for equilateral), grading (largest size ratio between neighbours), and `gap_min`, the distance to the nearest non-touching triangle of another fault in element sizes.
 
 `build_surface_mesh(proximity=0.5, min_size=200)` (or `--proximity 0.5 --min-size 200`) caps the element size on each trace fault at 0.5 times its distance to the nearest other trace fault, and to the free surface for buried tops, never below `min_size` (default cl/10). Nearby faults then stay a few elements apart and the size grades smoothly toward junctions, as expansion-based (QBX) and adjacency-based (tectosaur) schemes need. Gridded and point-cloud faults are lifted after meshing and are not included.
+
+## Gallery
+
+`examples/gallery/run.py` builds six scenarios from generated input files, checks them and renders them: a rift of listric normal faults with an antithetic and a transfer fault (conformed), a strike-slip system with a restraining bend, splays and a stepover (conformed, `tip_tol`, `proximity`), a megathrust from OpenQuake complex-fault edges with crustal faults from a GeoJSON table (through a YAML file with imports), two faults from 7000 synthetic hypocentres, three remeshed GOCAD TSurf surfaces, and a Slab2 raster. `tests/test_gallery.py` meshes all of them at a coarse size and requires zero defects.
 
 ## Tectosaur output
 

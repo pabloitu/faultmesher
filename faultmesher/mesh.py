@@ -154,6 +154,74 @@ class SurfaceMesh:
                             'gap_min': float(gap[m].min())}
         return out
 
+    def crossings(self, same_fault=True, other_faults=True):
+        """Pairs of triangles that pierce each other without sharing a node.
+
+        Parameters
+        ----------
+        same_fault, other_faults : bool
+            Which pairs to test: within one fault (self-intersections) and
+            between faults (crossings that were not conformed).
+
+        Returns
+        -------
+        (k, 2) int array of triangle indices.
+        """
+        p = self.xyz[self.ien]
+        c = p.mean(1)
+        r = np.linalg.norm(p - c[:, None], axis=2).max(1)
+        tree = cKDTree(c)
+        pr = tree.query_pairs(2 * r.max(), output_type="ndarray")
+        if len(pr) == 0:
+            return np.empty((0, 2), int)
+        i, j = pr[:, 0], pr[:, 1]
+        k = np.linalg.norm(c[i] - c[j], axis=1) <= r[i] + r[j]
+        i, j = i[k], j[k]
+        share = (self.ien[i][:, :, None] == self.ien[j][:, None, :]).any((1, 2))
+        i, j = i[~share], j[~share]
+        if self.tags is not None:
+            same = self.tags[i] == self.tags[j]
+            k = (same & same_fault) | (~same & other_faults)
+            i, j = i[k], j[k]
+        hit = np.zeros(len(i), bool)
+        for a, b in ((i, j), (j, i)):
+            for e in range(3):
+                hit |= _seg_tri(p[a, e], p[a, (e + 1) % 3], p[b])
+        return np.c_[i[hit], j[hit]]
+
+    def check(self, conformed=False):
+        """Defects of a finished mesh.
+
+        Parameters
+        ----------
+        conformed : bool
+            Count crossings between faults as defects (they should share
+            nodes after ``intersections="conform"``).
+
+        Returns
+        -------
+        dict
+            degenerate, orphan_nodes, nonmanifold_edges (within one fault),
+            flipped (triangles against their fault's orientation),
+            self_crossings, fault_crossings: counts.
+        """
+        a = self.areas()
+        h2 = np.median(self.edge_lengths().max(1)) ** 2
+        used = np.zeros(self.n_points, bool)
+        used[self.ien.ravel()] = True
+        tags = self.tags if self.tags is not None else np.zeros(self.n_cells)
+        tid = np.unique(tags, return_inverse=True)[1]
+        e = np.r_[self.ien[:, [0, 1]], self.ien[:, [1, 2]], self.ien[:, [2, 0]]]
+        t3 = np.tile(tid, 3)
+        key = np.c_[np.sort(e, axis=1), t3]
+        _, cnt = np.unique(key, axis=0, return_counts=True)
+        dkey, dcnt = np.unique(np.c_[e, t3], axis=0, return_counts=True)
+        cr = self.crossings(other_faults=conformed)
+        same = (tags[cr[:, 0]] == tags[cr[:, 1]]) if len(cr) else np.zeros(0, bool)
+        return {"degenerate": int((a <= 1e-8 * h2).sum()), "orphan_nodes": int((~used).sum()),
+                "nonmanifold_edges": int((cnt > 2).sum()), "flipped": int((dcnt > 1).sum()),
+                "self_crossings": int(same.sum()), "fault_crossings": int((~same).sum())}
+
     # winding
 
     def fix_winding(self, reference=(1, 1, 1), dry_run=False):
@@ -421,3 +489,20 @@ class SurfaceMesh:
         import meshio
         m = meshio.read(path)
         return cls(xyz=m.points, ien=m.cells_dict["triangle"])
+
+
+def _seg_tri(p0, p1, v, tol=1e-9):
+    """Segments p0-p1 crossing the interiors of triangles v (Moller-Trumbore), vectorized."""
+    d = p1 - p0
+    e1, e2 = v[:, 1] - v[:, 0], v[:, 2] - v[:, 0]
+    h = np.cross(d, e2)
+    a = np.einsum("ij,ij->i", e1, h)
+    sc = np.linalg.norm(d, axis=1) * np.linalg.norm(e1, axis=1) * np.linalg.norm(e2, axis=1)
+    ok = np.abs(a) > 1e-9 * sc
+    f = np.where(ok, 1 / np.where(ok, a, 1), 0)
+    s = p0 - v[:, 0]
+    u = f * np.einsum("ij,ij->i", s, h)
+    q = np.cross(s, e1)
+    w = f * np.einsum("ij,ij->i", d, q)
+    t = f * np.einsum("ij,ij->i", e2, q)
+    return ok & (t > 1e-6) & (t < 1 - 1e-6) & (u > tol) & (w > tol) & (u + w < 1 - tol)

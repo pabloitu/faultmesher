@@ -23,7 +23,7 @@ TRIANGLE_TYPE = 2
 def mesh_surface(sys, algorithm=DEFAULT_ALGORITHM, optimize=True,
                  verbose=False, intersections=DEFAULT_INTERSECTIONS,
                  merge_tolerance=None, write_msh=None, tip_tol=None,
-                 proximity=None, min_size=None):
+                 proximity=None, min_size=None, check=True):
     """Mesh a FaultSystem with gmsh's OCC kernel.
 
     Each fault is meshed as an independent ruled surface (top edge from
@@ -73,6 +73,10 @@ def mesh_surface(sys, algorithm=DEFAULT_ALGORITHM, optimize=True,
         lifted after meshing, so they are left out.
     min_size : float, optional
         Floor of the proximity size. Defaults to cl / 10.
+    check : bool
+        Run ``SurfaceMesh.check`` and warn about degenerate triangles,
+        self-intersections, non-manifold or flipped edges, and (with
+        "conform") faults crossing without shared nodes.
 
     Returns
     -------
@@ -169,8 +173,14 @@ def mesh_surface(sys, algorithm=DEFAULT_ALGORITHM, optimize=True,
             _extend_to_surface(surf, fault)
 
     if intersections == "weld" or (intersections == "conform" and z_lifters):
-        tol = merge_tolerance if merge_tolerance is not None else 0.1 * sys.cl
+        tol = merge_tolerance if merge_tolerance is not None else min(
+            0.1 * sys.cl, 0.25 * float(np.percentile(surf.edge_lengths(), 1)))
         surf.merge_meshes(tolerance=tol)
+
+    if check:
+        bad = {k: v for k, v in surf.check(conformed=intersections == "conform").items() if v}
+        if bad:
+            warnings.warn(f"mesh defects: {bad}; see SurfaceMesh.check", RuntimeWarning, stacklevel=3)
 
     faultmesher.log(
         f"mesh_surface: {surf.n_cells} tris, {surf.n_points} pts, "
@@ -365,13 +375,33 @@ def _add_any_fault(gmsh, fault, cl, point_size):
     from faultmesher.fault import Fault
     from faultmesher.gridded import GriddedFault
     from faultmesher.pointcloud import PointCloudFault
+    from faultmesher.contour import ContourFault
     if isinstance(fault, Fault):
         return _add_trace_fault(gmsh, fault, cl, point_size), None
+    if isinstance(fault, ContourFault):
+        return _add_contour_fault(gmsh, fault, cl, point_size), None
     if isinstance(fault, GriddedFault):
         return _add_gridded_fault(gmsh, fault, cl, point_size)
     if isinstance(fault, PointCloudFault):
         return _add_point_cloud_fault(gmsh, fault, cl, point_size)
     raise TypeError(f"unknown fault type: {type(fault).__name__}")
+
+
+def _add_contour_fault(gmsh, fault, cl, point_size):
+    """Loft a ContourFault through its curves (OCC ThruSections)."""
+    occ = gmsh.model.occ
+    wires = []
+    for c in fault.contours:
+        pts = [occ.addPoint(*map(float, p)) for p in c]
+        for p in pts:
+            point_size[p] = cl
+        if fault.curve_type == "spline" and len(pts) > 2:
+            cur = [occ.addSpline(pts)]
+        else:
+            cur = [occ.addLine(pts[k], pts[k + 1]) for k in range(len(pts) - 1)]
+        wires.append(occ.addWire(cur))
+    out = occ.addThruSections(wires, makeSolid=False, makeRuled=fault.ruled)
+    return [t for d, t in out if d == 2]
 
 
 def _add_trace_fault(gmsh, fault, cl, point_size):
@@ -387,6 +417,9 @@ def _add_trace_fault(gmsh, fault, cl, point_size):
     off = fault.bottom_offset()
     tz, bz = float(fault.top_depth), float(fault.bottom_depth)
 
+    L = float(np.linalg.norm(np.diff(trace, axis=0), axis=1).sum())
+    W = float(np.hypot(np.linalg.norm(fault.bottom_offset()), tz - bz))
+    cl = min(cl, max(min(L, W) / 2, cl / 10))
     top_pts, bot_pts = [], []
     for x, y in trace:
         tp = occ.addPoint(float(x), float(y), tz)
@@ -515,11 +548,11 @@ def _extract(gmsh):
             "gmsh produced no triangles. Check fault geometry and cl."
         )
 
-    return SurfaceMesh(
-        xyz=xyz,
-        ien=np.vstack(ien_parts),
-        tags=np.concatenate(name_parts),
-    )
+    ien = np.vstack(ien_parts)
+    used = np.unique(ien)
+    new = np.full(len(xyz), -1)
+    new[used] = np.arange(len(used))
+    return SurfaceMesh(xyz=xyz[used], ien=new[ien], tags=np.concatenate(name_parts))
 
 
 def _algorithm_code(algorithm):

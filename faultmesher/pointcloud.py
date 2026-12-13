@@ -62,6 +62,11 @@ class PointCloudFault:
             raise ValueError(
                 f"PointCloudFault {self.name!r}: need at least 4 points"
             )
+        if not np.isfinite(self.points).all():
+            raise ValueError(f"PointCloudFault {self.name!r}: points contain NaN or inf")
+        sv = np.linalg.svd(self.points - self.points.mean(0), compute_uv=False)
+        if sv[1] <= 1e-6 * sv[0]:
+            raise ValueError(f"PointCloudFault {self.name!r}: points are collinear, no surface to fit")
         if self.boundary_smooth < 0:
             raise ValueError(
                 f"PointCloudFault {self.name!r}: boundary_smooth must be >= 0"
@@ -77,6 +82,11 @@ class PointCloudFault:
                 raise ValueError(
                     f"PointCloudFault {self.name!r}: frame must be 'xy', 'plane' or (c, R)"
                 )
+            if self.frame == "xy":
+                s2 = np.linalg.svd(self.points[:, :2] - self.points[:, :2].mean(0), compute_uv=False)
+                if s2[1] <= 1e-3 * s2[0]:
+                    raise ValueError(f"PointCloudFault {self.name!r}: the cloud is near-vertical, "
+                                     f"so it has no map-view area; use frame='plane'")
             if self.frame == "plane":
                 from faultmesher.seis import frame
                 self.frame = frame(self.points)

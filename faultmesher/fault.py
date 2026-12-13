@@ -11,6 +11,42 @@ import numpy as np
 MAX_TRACE_BEND = 20.0
 
 
+def clean_polyline(xy, label, tol=1e-6):
+    """Reject non-finite vertices and drop repeated consecutive ones.
+
+    Parameters
+    ----------
+    xy : (n, d) array
+    label : str
+        Prefix for error messages.
+    tol : float
+        Vertices closer than ``tol`` times the polyline extent are repeats.
+
+    Returns
+    -------
+    (m, d) array with m >= 2.
+    """
+    xy = np.asarray(xy, dtype=float)
+    if not np.isfinite(xy).all():
+        raise ValueError(f"{label}: coordinates contain NaN or inf")
+    ext = max(float(np.ptp(xy, axis=0).max()) if len(xy) else 0.0, 1e-300)
+    keep = np.r_[True, np.linalg.norm(np.diff(xy, axis=0), axis=1) > tol * ext]
+    if not keep.all():
+        warnings.warn(f"{label}: dropped {int((~keep).sum())} repeated vertices",
+                      RuntimeWarning, stacklevel=4)
+        xy = xy[keep]
+    if len(xy) < 2:
+        raise ValueError(f"{label}: need at least 2 distinct points")
+    return np.ascontiguousarray(xy)
+
+
+def looks_lonlat(xy, depth_span):
+    """True when x, y fit in degrees and span far less than the depth range."""
+    xy = np.asarray(xy, dtype=float)[:, :2]
+    return bool((np.abs(xy[:, 0]) <= 180).all() and (np.abs(xy[:, 1]) <= 90).all()
+                and np.ptp(xy, axis=0).max() < 20 and depth_span > 100)
+
+
 @dataclass
 class Fault:
     """A single fault: along-strike control polyline, depth extent, dip.
@@ -53,10 +89,15 @@ class Fault:
                 f"Fault {self.name!r}: trace must be shape (n, 2), "
                 f"got {self.trace.shape}"
             )
-        if len(self.trace) < 2:
-            raise ValueError(
-                f"Fault {self.name!r}: need at least 2 control points"
-            )
+        self.trace = clean_polyline(self.trace, f"Fault {self.name!r}")
+        if looks_lonlat(self.trace, self.top_depth - self.bottom_depth):
+            warnings.warn(
+                f"Fault {self.name!r}: trace coordinates look like lon/lat degrees; "
+                f"faultmesher works in projected metres (set crs in the YAML or use faultmesher.io)",
+                RuntimeWarning, stacklevel=3)
+        from shapely.geometry import LineString
+        if not LineString(self.trace).is_simple:
+            raise ValueError(f"Fault {self.name!r}: trace crosses itself")
 
         if self.bottom_depth >= self.top_depth:
             raise ValueError(
@@ -223,8 +264,8 @@ class FaultSystem:
         from shapely.ops import substring
         import faultmesher
 
-        by_name = {f.name: f for f in self.faults}
-        lines = {f.name: LineString(f.trace) for f in self.faults}
+        by_name = {f.name: f for f in self.faults if isinstance(f, Fault)}
+        lines = {n: LineString(f.trace) for n, f in by_name.items()}
 
         n_trimmed = 0
         skipped = []
@@ -289,12 +330,13 @@ class FaultSystem:
         import faultmesher
 
         n = 0
-        for f in self.faults:
+        tr = [f for f in self.faults if isinstance(f, Fault)]
+        for f in tr:
             for k in (0, -1):
                 tip = Point(f.trace[k])
                 line = LineString(f.trace)
                 cross, near = [], []
-                for g in self.faults:
+                for g in tr:
                     if g is f:
                         continue
                     other = LineString(g.trace)
@@ -315,56 +357,60 @@ class FaultSystem:
     def from_yaml(cls, path):
         """Load a FaultSystem from a YAML file.
 
-        Expected layout::
+        Layout (only ``cl`` and at least one fault, inline or imported, are
+        required)::
 
-            cl: 300
+            version: 1
+            cl: 2000
+            crs: {in: EPSG:4326, out: EPSG:32719}   # inline x, y given in `in`
             faults:
-              - name: main
+              - name: main                  # kind: trace (default)
                 trace: [[0, 0], [1000, 500], [2000, 0]]
                 top_depth: 0
                 bottom_depth: -8000
                 dip: 70
-                curve_type: spline       # optional
-                spline_resample: 200     # optional
+                curve_type: spline
+              - kind: contours              # isocurves, edges or profiles
+                name: slab
+                contours: slab_contours.csv # or inline [[[x, y, z], ...], ...]
+              - kind: listric
+                name: detachment
+                trace: [[0, 0], [20000, 0]]
+                depths: [0, -4000, -12000]
+                dips: [70, 45, 20]
+              - kind: pointcloud
+                name: cloud
+                points: events.csv          # or inline [[x, y, z], ...]
+                frame: plane
+              - kind: gridded
+                name: slab2
+                source: slab2.tif
+                in_crs: EPSG:4326
+                out_crs: EPSG:32719
+            imports:                        # whole files through faultmesher.io
+              - file: faults.shp            # .shp .geojson .gpkg: read_table
+                columns: {dip: average_dip}
+              - file: model.xml             # OpenQuake NRML: read_nrml
+              - file: cfm.ts                # TSurf, STL, VTK: read_mesh
+            trim_intersections: true        # or {gap: 2500, endpoint_frac: 0.15}
 
-        ``cl`` and ``faults`` are required; each fault must give at least
-        ``name``, ``trace``, ``top_depth`` and ``bottom_depth``. Other
-        fields fall back to their Fault dataclass defaults.
-
-        An optional top-level ``trim_intersections`` key runs
-        ``FaultSystem.trim_intersections`` once every fault is loaded::
-
-            trim_intersections: true          # gap defaults to cl
-
-            trim_intersections:               # or set it explicitly
-              gap: 2500
-              endpoint_frac: 0.15
+        Relative paths are taken from the YAML file's folder.
         """
         import yaml
+        from pathlib import Path
         with open(path) as f:
             data = yaml.safe_load(f)
-        return cls._from_dict(data, source=str(path))
+        return cls._from_dict(data, source=str(path), base=Path(path).parent)
 
     def to_yaml(self, path, trim_intersections=None):
         """Write the system to a YAML file readable by from_yaml.
 
-        ``trim_intersections`` is written through verbatim; the
-        traces themselves are not re-derived from it.
+        Every fault kind is written with its geometry inline (point clouds
+        and contours included), except gridded faults, which keep their
+        raster path. ``trim_intersections`` is written through verbatim.
         """
         import yaml
-        data = {
-            "cl": float(self.cl),
-            "faults": [{
-                "name": f.name,
-                "trace": f.trace.tolist(),
-                "top_depth": float(f.top_depth),
-                "bottom_depth": float(f.bottom_depth),
-                "dip": float(f.dip),
-                "curve_type": f.curve_type,
-                **({"spline_resample": float(f.spline_resample)}
-                   if f.spline_resample is not None else {}),
-            } for f in self.faults],
-        }
+        data = {"version": 1, "cl": float(self.cl), "faults": [_entry(f) for f in self.faults]}
         if trim_intersections:
             data["trim_intersections"] = (
                 True if trim_intersections is True else dict(trim_intersections)
@@ -373,39 +419,47 @@ class FaultSystem:
             yaml.safe_dump(data, fh, sort_keys=False)
 
     @classmethod
-    def _from_dict(cls, data, source="<dict>"):
+    def _from_dict(cls, data, source="<dict>", base=None):
+        from pathlib import Path
         if not isinstance(data, dict):
             raise ValueError(f"{source}: top level must be a mapping")
         if "cl" not in data:
             raise ValueError(f"{source}: missing required key 'cl'")
-        if "faults" not in data:
-            raise ValueError(f"{source}: missing required key 'faults'")
-        if not isinstance(data["faults"], list) or not data["faults"]:
-            raise ValueError(f"{source}: 'faults' must be a non-empty list")
-
-        known = {"cl", "faults", "trim_intersections"}
+        known = {"version", "cl", "crs", "faults", "imports", "trim_intersections"}
         unknown = [k for k in data if k not in known]
         if unknown:
             raise ValueError(f"{source}: unknown top-level key(s): {unknown}")
+        if data.get("version", 1) != 1:
+            raise ValueError(f"{source}: unsupported version {data['version']!r}")
+        entries = data.get("faults") or []
+        imports = data.get("imports") or []
+        if not isinstance(entries, list) or not isinstance(imports, list):
+            raise ValueError(f"{source}: 'faults' and 'imports' must be lists")
+        if not entries and not imports:
+            raise ValueError(f"{source}: 'faults' must be a non-empty list (or give 'imports')")
+        crs = data.get("crs") or {}
+        if crs and (not isinstance(crs, dict) or set(crs) - {"in", "out"} or len(crs) != 2):
+            raise ValueError(f"{source}: crs must be {{in: ..., out: ...}}")
+        base = Path(base) if base is not None else Path(".")
 
         sys_ = cls(cl=float(data["cl"]))
-        for i, entry in enumerate(data["faults"]):
+        for i, entry in enumerate(entries):
             if not isinstance(entry, dict):
                 raise ValueError(f"{source}: faults[{i}] must be a mapping")
             kind = entry.get("kind", "trace")
             try:
-                if kind == "trace":
-                    fault = _parse_trace_entry(entry)
-                elif kind == "gridded":
-                    fault = _parse_gridded_entry(entry)
-                else:
-                    raise ValueError(
-                        f"unknown kind {kind!r}; "
-                        f"expected 'trace' or 'gridded'"
-                    )
+                if kind not in PARSERS:
+                    raise ValueError(f"unknown kind {kind!r}; expected one of {sorted(PARSERS)}")
+                fault = PARSERS[kind](entry, crs, base)
             except ValueError as e:
                 raise ValueError(f"{source}: faults[{i}]: {e}") from None
             sys_.add(fault)
+        for i, imp in enumerate(imports):
+            try:
+                for fault in _import(imp, crs, base):
+                    sys_.add(fault)
+            except (ValueError, OSError, KeyError) as e:
+                raise ValueError(f"{source}: imports[{i}]: {e}") from None
 
         trim = data.get("trim_intersections")
         if trim:
@@ -431,13 +485,26 @@ def _check_keys(entry, required, allowed):
         raise ValueError(f"unknown key(s): {unknown}")
 
 
-def _parse_trace_entry(entry):
+def _xy(a, crs):
+    a = np.asarray(a, dtype=float)
+    if not crs:
+        return a
+    from faultmesher.io import project
+    return project(a, crs["in"], crs["out"])
+
+
+def _path(v, base):
+    from pathlib import Path
+    return str(base / v) if isinstance(v, str) and not Path(v).is_absolute() else v
+
+
+def _parse_trace_entry(entry, crs=None, base=None):
     required = ("name", "trace", "top_depth", "bottom_depth")
     allowed = required + ("kind", "dip", "curve_type", "spline_resample")
     _check_keys(entry, required, allowed)
     return Fault(
         name=entry["name"],
-        trace=np.asarray(entry["trace"], dtype=float),
+        trace=_xy(entry["trace"], crs),
         top_depth=float(entry["top_depth"]),
         bottom_depth=float(entry["bottom_depth"]),
         dip=float(entry.get("dip", 90.0)),
@@ -447,7 +514,7 @@ def _parse_trace_entry(entry):
     )
 
 
-def _parse_gridded_entry(entry):
+def _parse_gridded_entry(entry, crs=None, base=None):
     from faultmesher.gridded import GriddedFault
     required = ("name", "source", "in_crs", "out_crs")
     allowed = required + ("kind", "bbox", "max_depth", "depth_units",
@@ -455,23 +522,108 @@ def _parse_gridded_entry(entry):
                           "depth_smooth_km", "extend_to_surface",
                           "trench_strike", "trench_strike_tol")
     _check_keys(entry, required, allowed)
-    bbox = entry.get("bbox")
-    if bbox is not None:
-        bbox = (tuple(bbox[0]), tuple(bbox[1]))
-    return GriddedFault(
-        name=entry["name"],
-        source=entry["source"],
-        in_crs=entry["in_crs"],
-        out_crs=entry["out_crs"],
-        bbox=bbox,
-        max_depth=(float(entry["max_depth"])
-                   if "max_depth" in entry else None),
-        depth_units=entry.get("depth_units", "m"),
-        boundary_step=(float(entry["boundary_step"])
-                       if "boundary_step" in entry else None),
-        boundary_smooth=float(entry.get("boundary_smooth", 0.0)),
-        depth_smooth_km=float(entry.get("depth_smooth_km", 0.0)),
-        extend_to_surface=bool(entry.get("extend_to_surface", False)),
-        trench_strike=float(entry.get("trench_strike", 10.0)),
-        trench_strike_tol=float(entry.get("trench_strike_tol", 30.0)),
-    )
+    kw = {k: entry[k] for k in allowed[4:] if k in entry and k != "kind"}
+    if kw.get("bbox") is not None:
+        kw["bbox"] = (tuple(kw["bbox"][0]), tuple(kw["bbox"][1]))
+    return GriddedFault(name=entry["name"], source=_path(entry["source"], base or __import__("pathlib").Path(".")),
+                        in_crs=entry["in_crs"], out_crs=entry["out_crs"], **kw)
+
+
+def _parse_pointcloud_entry(entry, crs=None, base=None):
+    from pathlib import Path
+    from faultmesher.pointcloud import PointCloudFault
+    required = ("name", "points")
+    allowed = required + ("kind", "frame", "boundary", "boundary_smooth", "boundary_step", "zmax")
+    _check_keys(entry, required, allowed)
+    pts = entry["points"]
+    if isinstance(pts, str):
+        from faultmesher.pointcloud import _load_points
+        pts = _load_points(_path(pts, base or Path(".")))
+    pts = _xy(pts, crs)
+    fr = entry.get("frame", "xy")
+    if isinstance(fr, dict):
+        fr = (fr["c"], fr["R"])
+    kw = {k: entry[k] for k in ("boundary", "boundary_smooth", "boundary_step", "zmax") if k in entry}
+    return PointCloudFault(name=entry["name"], points=pts, frame=fr, **kw)
+
+
+def _parse_contours_entry(entry, crs=None, base=None):
+    from pathlib import Path
+    from faultmesher.contour import ContourFault, read_contours
+    required = ("name", "contours")
+    allowed = required + ("kind", "curve_type", "ruled")
+    _check_keys(entry, required, allowed)
+    cs = entry["contours"]
+    if isinstance(cs, str):
+        cs = read_contours(_path(cs, base or Path(".")))
+    cs = [_xy(c, crs) for c in cs]
+    return ContourFault(entry["name"], cs, curve_type=entry.get("curve_type", "spline"),
+                        ruled=bool(entry.get("ruled", False)))
+
+
+def _parse_listric_entry(entry, crs=None, base=None):
+    from faultmesher.contour import ContourFault
+    required = ("name", "trace", "depths", "dips")
+    allowed = required + ("kind", "top_depth", "n_levels", "curve_type")
+    _check_keys(entry, required, allowed)
+    return ContourFault.from_trace(entry["name"], _xy(entry["trace"], crs), entry["depths"], entry["dips"],
+                                   top_depth=entry.get("top_depth"), n_levels=int(entry.get("n_levels", 12)),
+                                   curve_type=entry.get("curve_type", "spline"))
+
+
+PARSERS = {"trace": _parse_trace_entry, "gridded": _parse_gridded_entry, "pointcloud": _parse_pointcloud_entry,
+           "contours": _parse_contours_entry, "listric": _parse_listric_entry}
+
+
+def _import(imp, crs, base):
+    from pathlib import Path
+    from faultmesher import io
+    if not isinstance(imp, dict) or "file" not in imp:
+        raise ValueError("each import needs a 'file'")
+    kw = {k: v for k, v in imp.items() if k != "file"}
+    f = Path(_path(imp["file"], base))
+    ext = f.suffix.lower()
+    out_crs = kw.pop("out_crs", crs.get("out") if crs else None)
+    if ext in (".shp", ".geojson", ".json", ".gpkg"):
+        kw.setdefault("in_crs", crs.get("in", "EPSG:4326") if crs else "EPSG:4326")
+        return io.read_table(f, out_crs=out_crs, **kw)
+    if ext in (".xml", ".nrml"):
+        if out_crs is None:
+            raise ValueError("NRML imports need crs.out (or out_crs)")
+        return io.read_nrml(f, out_crs, **kw)
+    if crs and "in_crs" not in kw:
+        kw["in_crs"] = crs["in"]
+    return io.read_mesh(f, out_crs=out_crs, **kw)
+
+
+def _entry(f):
+    """YAML mapping of any fault kind."""
+    from dataclasses import fields
+    from faultmesher.contour import ContourFault
+    from faultmesher.gridded import GriddedFault
+    from faultmesher.pointcloud import PointCloudFault
+    if isinstance(f, Fault):
+        return {"name": f.name, "trace": f.trace.tolist(), "top_depth": float(f.top_depth),
+                "bottom_depth": float(f.bottom_depth), "dip": float(f.dip), "curve_type": f.curve_type,
+                **({"spline_resample": float(f.spline_resample)} if f.spline_resample is not None else {})}
+    if isinstance(f, ContourFault):
+        return {"kind": "contours", "name": f.name, "contours": [c.tolist() for c in f.contours],
+                "curve_type": f.curve_type, "ruled": bool(f.ruled)}
+    if isinstance(f, PointCloudFault):
+        d = {"kind": "pointcloud", "name": f.name, "points": f.points.tolist()}
+        d["frame"] = f.frame if isinstance(f.frame, str) else {"c": np.asarray(f.frame[0]).tolist(),
+                                                               "R": np.asarray(f.frame[1]).tolist()}
+        if f.boundary is not None:
+            d["boundary"] = np.asarray(f.boundary).tolist()
+        for k in ("boundary_smooth", "boundary_step", "zmax"):
+            if getattr(f, k, None) is not None:
+                d[k] = float(getattr(f, k))
+        return d
+    if isinstance(f, GriddedFault):
+        d = {"kind": "gridded"}
+        for fl in fields(f):
+            v = getattr(f, fl.name)
+            if v is not None:
+                d[fl.name] = [list(map(float, b)) for b in v] if fl.name == "bbox" else v
+        return d
+    raise TypeError(f"cannot write {type(f).__name__} to YAML")

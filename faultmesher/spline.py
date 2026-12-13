@@ -211,6 +211,7 @@ class Surf:
 
 # fitting
 def fit(fault, kind="bspline", degree=None, n_ctrl=None, frame=None, smooth=1e-4):
+    # fault: Fault, ContourFault, GriddedFault or PointCloudFault
     """Smooth spline surface approximating any faultmesher fault.
 
     Parameters
@@ -242,8 +243,11 @@ def fit(fault, kind="bspline", degree=None, n_ctrl=None, frame=None, smooth=1e-4
     from faultmesher.gridded import GriddedFault
     if kind not in ("bspline", "nurbs"):
         raise ValueError(f"kind must be 'bspline' or 'nurbs', got {kind!r}")
+    from faultmesher.contour import ContourFault
     if isinstance(fault, Fault):
         s = fit_trace(fault, degree, n_ctrl)
+    elif isinstance(fault, ContourFault):
+        s = fit_contours(fault, degree or 3, n_ctrl)
     elif isinstance(fault, GriddedFault):
         pts, poly = gridded_points(fault)
         s = fit_points(pts, degree or 3, n_ctrl or 8, frame or "xy", boundary=poly,
@@ -292,6 +296,34 @@ def fit_trace(f, degree=None, n_ctrl=None):
     top = np.c_[ref, np.full(len(ref), f.top_depth)]
     data = np.concatenate([top + [*(off * a), (f.bottom_depth - f.top_depth) * a] for a in d])
     srf.err = _err(srf.distance(data))
+    return srf
+
+
+def fit_contours(f, degree=3, n_ctrl=None, n=80):
+    """B-spline through a ContourFault: u along the curves, v across them.
+
+    Each curve is resampled by arc length, the stack is interpolated
+    across curves (cubic, or lower with fewer curves), and the tensor grid
+    is fitted by least squares. The error is measured on the curves.
+    """
+    G = f.points(n)
+    nc = len(G)
+    d = np.linalg.norm(np.diff(G.mean(1), axis=0), axis=1)
+    v = np.r_[0, np.cumsum(d)] / d.sum()
+    kv = min(3, nc - 1)
+    vs = np.linspace(0, 1, max(4 * nc, 30))
+    dense = make_interp_spline(v, G, k=kv, axis=0)(vs)
+    us = np.linspace(0, 1, n)
+    nu, nv = (n_ctrl, n_ctrl) if np.isscalar(n_ctrl) else (n_ctrl or (None, None))
+    nu = nu or min(max(degree + 1, n // 4), 40)
+    nv = nv or min(max(kv + 1, 2 * nc), 30)
+    p, q = degree, min(degree, nv - 1)
+    tu, tv = clamped(nu, p), clamped(nv, q)
+    Bu, Bv = basis(tu, p, us), basis(tv, q, vs)
+    C = np.einsum('iu,vuc->ivc', np.linalg.pinv(Bu), dense)
+    C = np.einsum('jv,ivc->ijc', np.linalg.pinv(Bv), C)
+    srf = Surf(tu, tv, p, q, C, name=f.name)
+    srf.err = _err(srf.distance(np.concatenate(f.contours)))
     return srf
 
 

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "faultmesher"
-version = "0.0.1"
+version = "0.1.0"
 description = "Surface meshing of faults for boundary-element models"
 requires-python = ">=3.10"
 dependencies = [
@@ -16,14 +16,14 @@ dependencies = [
     "pyyaml",
     "rasterio",
     "pyproj",
-    "shapely",
-    "scikit-image",
-    "pandas"
+    "shapely"
 ]
 
 [project.optional-dependencies]
 dev = ["pytest"]
 seis = ["scikit-learn>=1.3"]
+io = ["pyshp"]
+all = ["scikit-learn>=1.3", "pyshp"]
 
 [project.scripts]
 faultmesher = "faultmesher.cli:main"
