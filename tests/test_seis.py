@@ -140,69 +140,10 @@ def test_vertical_if_on_line_like_cloud():
     assert dp == pytest.approx(60, abs=1)
 
 
-def test_split_long_cluster():
-    p = plane(0, 85, n=2000, size=(55000, 12000), noise=50)
-    lab = seis.split(p, np.zeros(len(p), int), 20000)
-    assert set(lab) == {0, 1, 2}
-    assert all(np.ptp(p[lab == i, 1]) <= 20000 for i in range(3))
-    y = [p[lab == i, 1].mean() for i in range(3)]
-    assert np.all(np.diff(y) > 0) or np.all(np.diff(y) < 0)
-
-
-def test_run_with_split_and_min_fit():
-    pytest.importorskip("sklearn")
-    p = plane(0, 85, n=1500, size=(45000, 12000), noise=80)
-    lab, fits = seis.run(p, min_size=50, seg=20000, min_fit=100, seed=0, merge_kw={"keep_single": True},
-                         fit_kw={"n_iter": 2})
-    assert len(fits) >= 2
-    assert all(np.sum(lab == i) >= 100 and np.ptp(p[lab == i, 1]) <= 20000 + 1 for i in fits)
-    assert all(abs(f.dip - 85) < 5 for f in fits.values())
-
-
-def test_planes_finds_crossing_faults_in_noise():
-    rng = np.random.default_rng(6)
-    a = plane(0, 88, n=1500, size=(30000, 10000), noise=100, seed=1)
-    b = plane(60, 85, n=1000, size=(20000, 10000), noise=100, shift=(-5000, 5000, -500), seed=2)
-    cloud = np.c_[rng.uniform(-15000, 25000, 1500), rng.uniform(-5000, 35000, 1500), rng.uniform(-12000, -500, 1500)]
-    xyz = np.r_[a, b, cloud]
-    lab = seis.planes(xyz, tol=300, min_size=100, eps=2000, seed=0)
-    got = {}
-    for i in np.unique(lab[lab >= 0]):
-        st, dp = seis.strike_dip(seis.frame(xyz[lab == i])[1][2])
-        got[i] = (st % 180, dp, np.sum(lab == i))
-    near = lambda s0: max((g for g in got.values() if min(abs(g[0] - s0), 180 - abs(g[0] - s0)) < 5), key=lambda g: g[2], default=None)
-    assert near(0) and near(0)[1] > 80 and near(0)[2] > 700
-    assert near(60) and near(60)[1] > 80 and near(60)[2] > 400
-    assert np.mean(lab[3000:] >= 0) < 0.1
-
-
-def test_planes_ignores_a_diffuse_cloud():
-    rng = np.random.default_rng(7)
-    cloud = np.c_[rng.uniform(0, 20000, 3000), rng.uniform(0, 20000, 3000), rng.uniform(-12000, -500, 3000)]
-    assert (seis.planes(cloud, tol=300, min_size=100, eps=2000, seed=0) < 0).all()
-
-
 def test_ransac_min_dip_and_local():
     p = np.r_[plane(0, 89, n=800, noise=50), plane(0, 5, n=1600, noise=50, seed=3)]
     n, _, inl = seis.ransac(p, tol=200, n_iter=500, seed=0, min_dip=60, k=20)
     assert seis.strike_dip(n)[1] > 80 and len(inl) >= 700
-
-
-def test_join_merges_pieces_of_one_fault_only():
-    a = plane(0, 88, n=400, size=(10000, 10000), noise=80, seed=1)
-    b = plane(0, 88, n=400, size=(10000, 10000), noise=80, shift=(0, 11000, -500), seed=2)
-    c = plane(60, 88, n=400, size=(10000, 10000), noise=80, shift=(4000, 3000, -500), seed=3)
-    xyz = np.r_[a, b, c]
-    lab = seis.join(xyz, np.repeat([0, 1, 2], 400), angle=15, off=500, gap=2000)
-    assert lab[0] == lab[400] and lab[800] != lab[0] and lab.max() == 1
-
-
-def test_join_keeps_parallel_strands_unless_absorbed():
-    a = plane(0, 88, n=600, size=(20000, 10000), noise=60, seed=1)
-    b = plane(0, 88, n=300, size=(15000, 10000), noise=60, shift=(1500, 2000, -500), seed=2)
-    lab0 = np.repeat([0, 1], [600, 300])
-    assert seis.join(np.r_[a, b], lab0, angle=15, off=500, gap=3000).max() == 1
-    assert seis.join(np.r_[a, b], lab0, angle=15, off=500, gap=3000, absorb=2000).max() == 0
 
 
 def test_surfaces_two_crossing_faults():

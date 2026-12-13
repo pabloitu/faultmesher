@@ -154,85 +154,6 @@ def ransac(xyz, tol=500.0, n_iter=500, seed=None, chunk=100, min_dip=0.0, k=None
     return nrm[b], float(off[b]), np.flatnonzero(np.abs(xyz @ nrm[b] + off[b]) <= tol)
 
 
-def planes(xyz, tol=300.0, min_size=100, eps=1500.0, min_dip=30.0, flat=0.35, contrast=2.0, n_iter=3000, k=30,
-           max_planes=100, seed=None):
-    """Label hypocentres by the fault planes they line up on (sequential RANSAC).
-
-    Repeatedly finds the plane holding the most remaining events within
-    ``tol``, splits its inliers into patches connected within ``eps``,
-    and keeps the patches that have ``min_size`` events, are sheets
-    (``planarity`` below ``flat``) and stand out of their surroundings:
-    over the patch, the events within ``tol`` of the plane must be
-    ``contrast`` times denser than those between ``tol`` and ``3 * tol``
-    (a slice through a diffuse cloud has no contrast). Their events are
-    removed and the search goes on. Unlike density clustering, events are grouped by the
-    plane they sit on, so a fault network is split at its junctions and
-    a diffuse cloud is left out.
-
-    Parameters
-    ----------
-    xyz : (n, 3) array
-    tol : float
-        Inlier distance, about the location error, metres.
-    min_size : int
-        Smallest patch kept.
-    eps : float
-        Linking distance between events of one patch, metres.
-    min_dip : float
-        Shallowest plane searched, degrees. Hypocentres in a
-        depth band line up on horizontal planes; raise this to skip them.
-    flat : float
-        Largest ``planarity`` of a kept patch.
-    contrast : float
-        Smallest density contrast of a kept patch.
-    n_iter, k : int
-        RANSAC trials and neighbours (see ``ransac``).
-    max_planes : int
-    seed : int, optional
-
-    Returns
-    -------
-    (n,) int ndarray
-        Labels 0..m-1, -1 for events on no plane.
-    """
-    from scipy.sparse import coo_matrix
-    from scipy.sparse.csgraph import connected_components
-    from scipy.spatial import cKDTree
-    xyz = np.asarray(xyz, float)
-    rng = np.random.default_rng(seed)
-    left, out, m = np.arange(len(xyz)), np.full(len(xyz), -1), 0
-    for _ in range(3 * max_planes):
-        if len(left) < min_size or m >= max_planes:
-            break
-        nrm, off, inl = ransac(xyz[left], tol, n_iter, seed=rng, min_dip=min_dip, k=k)
-        if len(inl) < min_size:
-            break
-        idx = left[inl]
-        pr = cKDTree(xyz[idx]).query_pairs(eps, output_type="ndarray").reshape(-1, 2)
-        comp = connected_components(coo_matrix((np.ones(len(pr)), (pr[:, 0], pr[:, 1])),
-                                               shape=(len(idx), len(idx))), directed=False)[1]
-        taken = np.zeros(len(idx), bool)
-        dist = xyz[left] @ nrm + off
-        e1 = np.cross(nrm, [0.0, 0.0, 1.0]) if abs(nrm[2]) < 0.99 else np.array([1.0, 0, 0])
-        e1 /= np.linalg.norm(e1)
-        uv = xyz[left] @ np.c_[e1, np.cross(nrm, e1)]
-        for c in np.unique(comp):
-            j = comp == c
-            if j.sum() < min_size or planarity(xyz[idx[j]]) >= flat:
-                continue
-            lo, hi = uv[inl[j]].min(axis=0), uv[inl[j]].max(axis=0)
-            box = np.all((uv >= lo) & (uv <= hi), axis=1)
-            core = np.sum(box & (np.abs(dist) <= tol))
-            shell = np.sum(box & (np.abs(dist) > tol) & (np.abs(dist) <= 3 * tol))
-            if core >= contrast * shell / 2:
-                out[idx[j]] = m
-                m += 1
-                taken |= j
-        drop = idx[taken] if taken.any() else idx[comp == np.bincount(comp).argmax()]
-        left = np.setdiff1d(left, drop)
-    return out
-
-
 def cluster(xyz, min_size=50, **kw):
     """HDBSCAN labels of hypocentres; -1 is noise. ``kw`` goes to sklearn's HDBSCAN."""
     _sk()
@@ -448,84 +369,6 @@ def fit(xyz, n_iter=5, xtrap=0.1, zmin=-15000.0, zmax=0.0, dist=None, seed=None,
     return Fit(c, R, cv.best_estimator_, box, (zmin, zmax), dict(cv.best_params_), mis)
 
 
-def join(xyz, labels, angle=15.0, off=500.0, gap=2000.0, flat=0.2, absorb=None):
-    """Merge patches that belong to one fault.
-
-    Two patches are candidates when their planes are within ``angle``
-    degrees, each centroid is within ``off`` of the other's plane, and
-    their closest events are within ``gap``. Candidates are merged one
-    pair at a time, closest planes first, and only if the merged patch is
-    still a sheet (``planarity`` below ``flat``); planes are refitted
-    after each merge. A fault cut into many small patches (by gaps in the
-    seismicity or by RANSAC's tolerance) comes back as one, while parallel
-    strands that together would make a slab stay apart.
-
-    With ``absorb``, a last pass then folds each smaller patch into a
-    larger one when they are within ``angle``, the small patch's events
-    lie within ``absorb`` of the larger plane (median) and over its
-    extent: parallel strands of one damage zone become one fault.
-
-    Returns
-    -------
-    (n,) int ndarray
-        New labels, 0..m-1, -1 kept.
-    """
-    from scipy.spatial import cKDTree
-    xyz, lab = np.asarray(xyz, float), np.asarray(labels).copy()
-    cos = np.cos(np.radians(angle))
-    ids = [int(i) for i in np.unique(lab[lab >= 0])]
-    pts = {i: xyz[lab == i] for i in ids}
-
-    def geo(p):
-        c = p.mean(axis=0)
-        return c, np.linalg.svd(np.cov((p - c).T))[2][-1]
-
-    g = {i: geo(pts[i]) for i in ids}
-    tried = set()
-    while True:
-        best = None
-        for x in ids:
-            for y in ids:
-                if y <= x or (x, y) in tried:
-                    continue
-                (cx, nx), (cy, ny) = g[x], g[y]
-                d = max(abs((cy - cx) @ nx), abs((cx - cy) @ ny))
-                if abs(nx @ ny) >= cos and d <= off and (best is None or d < best[0]):
-                    best = (d, x, y)
-        if best is None:
-            break
-        _, x, y = best
-        tried.add((x, y))
-        if cKDTree(pts[x]).query(pts[y], distance_upper_bound=gap)[0].min() > gap:
-            continue
-        p = np.r_[pts[x], pts[y]]
-        if planarity(p) >= flat:
-            continue
-        pts[x], g[x] = p, geo(p)
-        lab[lab == y] = x
-        ids.remove(y)
-        del pts[y], g[y]
-        tried = {t for t in tried if x not in t}
-    if absorb:
-        for x in sorted(ids, key=lambda i: -len(pts[i])):
-            if x not in pts:
-                continue
-            c, n = g[x]
-            e = np.linalg.svd(np.cov((pts[x] - c).T))[2][:2]
-            uv = (pts[x] - c) @ e.T
-            lo, hi = uv.min(axis=0) - gap, uv.max(axis=0) + gap
-            for y in sorted(pts, key=lambda i: -len(pts[i])):
-                if y == x or len(pts[y]) > len(pts[x]) or abs(n @ g[y][1]) < cos:
-                    continue
-                q = (pts[y] - c) @ e.T
-                if (np.median(np.abs((pts[y] - c) @ n)) <= absorb
-                        and np.mean(np.all((q >= lo) & (q <= hi), axis=1)) > 0.8):
-                    lab[lab == y] = x
-                    del pts[y]
-    keep = np.unique(lab[lab >= 0])
-    return np.where(lab >= 0, np.searchsorted(keep, lab), -1)
-
-
 def surfaces(xyz, n, tol=2000.0, min_dip=60.0, eps=3000.0, n_iter=10, grow=0.3, link=None, k=None, sub=2000,
              fit_kw=None, seed=None):
     """A fixed number of large, possibly curved faults explaining a catalogue.
@@ -658,35 +501,11 @@ def surfaces(xyz, n, tol=2000.0, min_dip=60.0, eps=3000.0, n_iter=10, grow=0.3, 
     return lab, fits
 
 
-def split(xyz, labels, seg):
-    """Cut clusters longer than ``seg`` (map view) into pieces along their long axis.
+def run(xyz, min_size=50, merge_kw=None, fit_kw=None, seed=None, **kw):
+    """SURF's workflow: cluster, merge coplanar clusters, and fit each.
 
-    A long, straight-ish rupture often holds several strands or bends; one
-    surface fitted to all of it can lie flat. Pieces of at most ``seg``
-    metres along the cluster's horizontal principal axis are fitted
-    separately.
-
-    Returns
-    -------
-    (n,) int ndarray
-        New labels, 0..m-1, -1 kept.
-    """
-    xyz, labels = np.asarray(xyz, float), np.asarray(labels)
-    out, m = np.full(len(labels), -1), 0
-    for i in np.unique(labels[labels >= 0]):
-        k = np.flatnonzero(labels == i)
-        xy = xyz[k, :2] - xyz[k, :2].mean(axis=0)
-        s = xy @ np.linalg.svd(np.cov(xy.T))[0][:, 0]
-        n = max(1, int(np.ceil(np.ptp(s) / seg)))
-        b = np.minimum(((s - s.min()) / (np.ptp(s) + 1e-9) * n).astype(int), n - 1)
-        out[k] = m + b
-        m += n
-    return out
-
-
-def run(xyz, min_size=50, merge_kw=None, fit_kw=None, seed=None, seg=None, min_fit=None, planes_kw=None,
-        join_kw=None, **kw):
-    """Cluster, merge and fit a catalogue.
+    Suited to background seismicity made of separate clusters. For an
+    aftershock sequence made of a few large faults use ``surfaces``.
 
     Parameters
     ----------
@@ -696,37 +515,15 @@ def run(xyz, min_size=50, merge_kw=None, fit_kw=None, seed=None, seg=None, min_f
     merge_kw, fit_kw : dict, optional
         Passed to ``merge`` and ``fit``.
     seed : int, optional
-    seg : float, optional
-        Split merged clusters longer than this (metres) before fitting.
-    min_fit : int, optional
-        Fit only clusters with at least this many events; defaults to
-        ``min_size``.
-    planes_kw : dict, optional
-        Group events with ``planes`` (sequential RANSAC) instead of SURF's
-        HDBSCAN clustering and coplanar merging; better for dense
-        aftershock sequences, where density clusters are blobs.
-    join_kw : dict, optional
-        Then merge patches of one fault with ``join``.
     **kw
-        Passed to ``cluster`` (e.g. ``cluster_selection_method="leaf"``,
-        which separates the faults of a dense aftershock sequence that
-        the default lumps together).
+        Passed to ``cluster``.
 
     Returns
     -------
     labels : (n,) int ndarray
-        Labels of the fitted clusters, -1 for events in no fault.
+        Merged labels, -1 for events in no fault.
     fits : dict of int to Fit
     """
     xyz = np.asarray(xyz, float)
-    if planes_kw is not None:
-        lab = planes(xyz, min_size=min_size, seed=seed, **planes_kw)
-    else:
-        lab = merge(xyz, cluster(xyz, min_size, **kw), seed=seed, **(merge_kw or {}))
-    if join_kw is not None:
-        lab = join(xyz, lab, **join_kw)
-    if seg:
-        lab = split(xyz, lab, seg)
-    ids = [i for i in np.unique(lab[lab >= 0]) if np.sum(lab == i) >= (min_fit or min_size)]
-    lab = np.where(np.isin(lab, ids), lab, -1)
-    return lab, {int(i): fit(xyz[lab == i], seed=seed, **(fit_kw or {})) for i in ids}
+    lab = merge(xyz, cluster(xyz, min_size, **kw), seed=seed, **(merge_kw or {}))
+    return lab, {int(i): fit(xyz[lab == i], seed=seed, **(fit_kw or {})) for i in np.unique(lab[lab >= 0])}

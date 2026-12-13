@@ -17,13 +17,12 @@ Fault comes out as one surface.
 Writes ``earthquakes.vtp`` and ``faults.vtu``.
 """
 import numpy as np
-import pandas as pd
 import pyvista as pv
 
 from faultmesher import FaultSystem, seis
 
-cat = pd.read_csv("lomax2023_kahramanmaras.csv.gz")
-xyz, crs = seis.project(cat.lon, cat.lat, cat.depth)
+cat = np.genfromtxt("lomax2023_kahramanmaras.csv.gz", delimiter=",", names=True, dtype=None, encoding="utf-8")
+xyz, crs = seis.project(cat["lon"], cat["lat"], cat["depth"])
 
 labels, fits = seis.surfaces(xyz, 5, tol=2500, min_dip=70, eps=6000, n_iter=20, grow=0.5, link=30, k=50, seed=0,
                              fit_kw={"n_iter": 3, "zmin": -20000})
@@ -34,7 +33,7 @@ for i, f in fits.items():
 
 cloud = pv.PolyData(xyz)
 cloud.point_data["fault"] = labels
-cloud.point_data["mag"] = cat.mag.to_numpy()
+cloud.point_data["mag"] = cat["mag"]
 cloud.save("earthquakes.vtp")
 
 sys_ = FaultSystem(cl=1000)
