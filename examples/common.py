@@ -5,6 +5,7 @@ Environment variables, used by ``tests/test_examples.py``:
 - ``FM_COARSE``: multiplies every element size (default 1).
 - ``FM_OUT``: folder for meshes and figures (default: the script's folder).
 - ``FM_FIG=0``: skip figures.
+- ``FM_WEB=dir``: also write each figure's scene as JSON for ``viewer/``.
 """
 import os
 import sys
@@ -52,10 +53,12 @@ def show(*panels, name=None, zscale=1.0, view=(-0.55, -1.0, 0.75), size=(1000, 6
     view : 3-tuple
         Direction from the scene centre to the camera.
     """
+    panels = [p if isinstance(p, dict) else {"mesh": p} for p in panels]
+    if os.environ.get("FM_WEB"):
+        web(panels, name or SCRIPT.stem, zscale)
     if os.environ.get("FM_FIG") == "0":
         return None
     import pyvista as pv
-    panels = [p if isinstance(p, dict) else {"mesh": p} for p in panels]
     p = pv.Plotter(off_screen=True, shape=(1, len(panels)), window_size=(size[0] * len(panels), size[1]),
                    border=False)
     p.set_background("white")
@@ -144,3 +147,86 @@ def junctions(m):
 
 
 RED = {"color": "#d62728", "point_size": 7, "render_points_as_spheres": True}
+
+
+def web(panels, name, zscale):
+    """Write the panels as a JSON scene (base64 arrays) for the browser viewer."""
+    import base64
+    import json
+    import matplotlib
+    import pyvista as pv
+
+    def b64(a, t):
+        return base64.b64encode(np.ascontiguousarray(a, t).tobytes()).decode()
+
+    def rgb(c):
+        return [int(255 * v) for v in matplotlib.colors.to_rgb(c)]
+
+    def surf(g, col=None, vals=None, pn=None):
+        g = g.extract_surface().triangulate()
+        if g.n_cells == 0:
+            return None
+        f = g.faces.reshape(-1, 4)[:, 1:]
+        d = {"kind": "mesh", "pos": b64(g.points, "<f4"), "idx": b64(f, "<u4")}
+        if vals is not None:
+            cm = matplotlib.colormaps[pn.get("cmap", "viridis")]
+            lo, hi = pn.get("clim") or (np.nanmin(vals), np.nanmax(vals))
+            d["col"] = b64(255 * cm(np.clip((vals - lo) / (hi - lo + 1e-12), 0, 1))[:, :3], "u1")
+            d["bar"] = [pn.get("label", "value"), float(lo), float(hi), [rgb(cm(t)) for t in np.linspace(0, 1, 9)]]
+        else:
+            d["rgb"] = rgb(col or COLORS[0])
+        return d
+
+    out_ = []
+    for pn in panels:
+        items, m = [], pn.get("mesh")
+        if m is not None:
+            g = m.to_pyvista() if hasattr(m, "to_pyvista") else m.copy()
+            s = pn.get("scalars")
+            if isinstance(s, str) and s == "depth":
+                s = -g.points[:, 2] / 1000
+                pn = dict(pn, label="depth (km)")
+            if s is not None and not isinstance(s, str):
+                s = np.asarray(s, float)
+                if len(s) == g.n_cells:
+                    g.cell_data["v"] = s
+                    s = g.cell_data_to_point_data().point_data["v"]
+                g.point_data["v"] = s
+                gs = g.extract_surface().triangulate()
+                items.append(surf(gs, vals=np.asarray(gs.point_data["v"]), pn=pn))
+            elif hasattr(m, "fault_names"):
+                for k, n in enumerate(m.fault_names):
+                    it = surf(g.extract_cells(np.flatnonzero(m.tags == n)), COLORS[k % len(COLORS)])
+                    it["name"] = str(n)
+                    items.append(it)
+            elif g.n_cells and g.extract_surface().n_faces_strict:
+                items.append(surf(g))
+        pts = pn.get("points")
+        if pts is not None:
+            xyz, v = pts if isinstance(pts, tuple) else (pts, None)
+            c = np.full((len(xyz), 3), 136.0)
+            if v is not None:
+                v = np.asarray(v)
+                cm = matplotlib.colormaps["tab10"]
+                c[v >= 0] = 255 * cm(v[v >= 0] % 10)[:, :3]
+            items.append({"kind": "points", "pos": b64(xyz, "<f4"), "col": b64(c, "u1")})
+        for ln in pn.get("lines", []):
+            ln = np.asarray(ln, float)
+            ln = np.c_[ln[:, :2], ln[:, 2] if ln.shape[1] > 2 else np.zeros(len(ln))]
+            items.append({"kind": "line", "pos": b64(ln, "<f4"), "rgb": [0, 0, 0]})
+        for obj, kw in pn.get("extra", []):
+            if obj.n_cells and obj.extract_surface().n_faces_strict:
+                items.append(surf(obj, kw.get("color", "#333333")))
+            elif obj.n_lines:
+                for k in range(obj.n_cells):
+                    items.append({"kind": "line", "pos": b64(obj.get_cell(k).points, "<f4"),
+                                  "rgb": rgb(kw.get("color", "#333333"))})
+            else:
+                items.append({"kind": "points", "pos": b64(obj.points, "<f4"),
+                              "col": b64(np.tile(rgb(kw.get("color", "#d62728")), (obj.n_points, 1)), "u1"),
+                              "size": 2})
+        out_.append({"title": pn.get("title", ""), "items": [i for i in items if i]})
+    d = Path(os.environ["FM_WEB"])
+    d.mkdir(parents=True, exist_ok=True)
+    key = f"{SCRIPT.parent.name}_{name}"
+    (d / f"{key}.json").write_text(json.dumps({"name": key, "zscale": zscale, "panels": out_}))

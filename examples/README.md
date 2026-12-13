@@ -6,7 +6,7 @@ One folder per feature. Each script is short, runs from anywhere, and writes its
 python examples/trace/basic.py
 ```
 
-`common.py` holds the shared bits (element size, output folder, off-screen rendering). `FM_COARSE=4` multiplies every element size by 4 (and thins the real catalogues), `FM_OUT=dir` sends outputs elsewhere, and `FM_FIG=0` skips the figures; `tests/test_examples.py` runs every script that way. Input data shared by several folders is in `data/`: the Liquine-Ofqui fault traces (`lofs.shp`) and a Slab2 depth raster for South America (`depth.tif`).
+`common.py` holds the shared bits (element size, output folder, off-screen rendering). `FM_COARSE=4` multiplies every element size by 4 (and thins the real catalogues), `FM_OUT=dir` sends outputs elsewhere, and `FM_FIG=0` skips the figures, `FM_WEB=dir` also writes each figure as a JSON scene for the browser 3D viewer; `tests/test_examples.py` runs every script that way. Input data shared by several folders is in `data/`: the Liquine-Ofqui fault traces (`lofs.shp`) and a Slab2 depth raster for South America (`depth.tif`).
 
 | folder | script | what it shows |
 |---|---|---|
